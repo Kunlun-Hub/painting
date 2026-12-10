@@ -1,0 +1,12 @@
+node_modules
+**/node_modules
+dist
+**/dist
+data
+uploads
+backup
+.env
+.git
+*.log
+# web 构建只需要 frontend 与 nginx
+backend

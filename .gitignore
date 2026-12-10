@@ -1,0 +1,33 @@
+# 依赖与构建产物
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+*.tsbuildinfo
+
+# 运行时数据（绝不提交）
+data/
+uploads/
+backup/
+*.db
+*.db-wal
+*.db-shm
+
+# 环境与密钥
+.env
+.env.local
+*.env
+
+# 日志与系统文件
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# 本地开发辅助（设计草稿、截图文稿、临时测试脚本，体积大）
+design/
+.claude/
+
+# 部署打包临时文件
+deploy-*.tar.gz
+*.tgz

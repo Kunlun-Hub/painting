@@ -1,0 +1,63 @@
+name: and888
+
+services:
+  # 后端：Fastify + SQLite
+  api:
+    build:
+      context: ./backend
+    container_name: and888-api
+    restart: unless-stopped
+    # 变量全部从根目录 .env 插值读取（.env 缺失时使用默认值，不会启动失败）
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: 0.0.0.0
+      DB_PATH: /app/data/app.db
+      UPLOADS_DIR: /app/uploads
+      APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:8080}
+      ADMIN_INIT_PASSWORD: ${ADMIN_INIT_PASSWORD:-}
+      SEED_ON_START: ${SEED_ON_START:-0}
+      SEED_RESET_ADMIN: ${SEED_RESET_ADMIN:-0}
+    volumes:
+      # 数据与上传都落到宿主机；服务器上通过 .env 指向 /opt/and888/*
+      - ${DATA_DIR:-./data}:/app/data
+      - ${UPLOADS_DIR:-./uploads}:/app/uploads
+    expose:
+      - "3000"
+    mem_limit: 400m
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "3"
+
+  # 前端：构建后由 nginx 托管，并把 /api 反代到 api
+  web:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    container_name: and888-web
+    restart: unless-stopped
+    # 默认只暴露调试端口；生产（80/443）由 deploy/docker-compose.prod.yml 覆盖
+    # 注意：容器内 nginx 监听 80（见 nginx/Dockerfile 打包的 default.conf）
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 100m
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "3"

@@ -1,0 +1,9 @@
+node_modules
+dist
+data
+uploads
+.env
+*.db
+*.db-wal
+*.db-shm
+npm-debug.log*

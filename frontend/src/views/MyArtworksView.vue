@@ -1,0 +1,388 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { api, HttpError } from '@/api/client';
+import { toast } from '@/ui/toast';
+
+interface MineItem {
+  id: number;
+  title: string;
+  status: 'draft' | 'published' | 'removed';
+  has_image: boolean;
+  in_zoo: boolean;
+  zoo_blocked: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+const router = useRouter();
+const items = ref<MineItem[]>([]);
+const loading = ref(true);
+const error = ref('');
+
+async function load(): Promise<void> {
+  loading.value = true;
+  error.value = '';
+  try {
+    const res = await api.myArtworks();
+    items.value = res.items;
+  } catch (err) {
+    error.value = err instanceof HttpError ? err.message : '加载失败';
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function publish(item: MineItem): Promise<void> {
+  try {
+    await api.publishArtwork(item.id);
+    toast('已发布');
+    await load();
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '发布失败');
+  }
+}
+
+// ---------- 抽象动物园开关 ----------
+const zooBusy = ref<number | null>(null);
+
+async function toggleZoo(item: MineItem): Promise<void> {
+  if (zooBusy.value === item.id) return;
+  zooBusy.value = item.id;
+  try {
+    const res = await api.setZooMembership(item.id, !item.in_zoo);
+    item.in_zoo = res.in_zoo;
+    toast(res.in_zoo ? '已加入抽象动物园' : '已退出抽象动物园');
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '操作失败');
+  } finally {
+    zooBusy.value = null;
+  }
+}
+
+// ---------- 下架（可恢复） ----------
+async function unpublish(item: MineItem): Promise<void> {
+  try {
+    await api.unpublishArtwork(item.id);
+    toast('已下架，可在下方「已下架」里恢复');
+    await load();
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '下架失败');
+  }
+}
+
+// ---------- 恢复上架 ----------
+async function restore(item: MineItem): Promise<void> {
+  try {
+    await api.restoreArtwork(item.id);
+    toast('已重新上架');
+    await load();
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '恢复失败');
+  }
+}
+
+// ---------- 彻底删除（双重确认） ----------
+const purgeTarget = ref<MineItem | null>(null);
+const purgeInput = ref('');
+const purging = ref(false);
+
+function openPurge(item: MineItem): void {
+  purgeTarget.value = item;
+  purgeInput.value = '';
+}
+
+function closePurge(): void {
+  purgeTarget.value = null;
+  purgeInput.value = '';
+}
+
+const purgeMatched = computed(
+  () => Boolean(purgeTarget.value) && purgeInput.value.trim() === purgeTarget.value!.title.trim(),
+);
+
+async function confirmPurge(): Promise<void> {
+  if (!purgeTarget.value || !purgeMatched.value) return;
+  purging.value = true;
+  try {
+    await api.purgeArtwork(purgeTarget.value.id, purgeInput.value.trim());
+    toast('作品已彻底删除');
+    closePurge();
+    await load();
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '删除失败');
+  } finally {
+    purging.value = false;
+  }
+}
+
+function fmt(ts: number): string {
+  return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+}
+
+const labels: Record<MineItem['status'], string> = {
+  draft: '草稿',
+  published: '已发布',
+  removed: '已下架',
+};
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="wrap view">
+    <div class="head">
+      <h1>我的作品</h1>
+      <button class="btn btn-primary" @click="router.push('/studio')">再画一幅</button>
+    </div>
+
+    <p v-if="error" class="alert error">{{ error }}</p>
+    <p v-else-if="loading" class="alert">加载中…</p>
+    <p v-else-if="items.length === 0" class="alert">还没有作品，去创作台画一张吧。</p>
+
+    <div v-else class="list">
+      <article v-for="item in items" :key="item.id" class="item">
+        <div class="thumb">
+          <img
+            v-if="item.has_image && item.status !== 'removed'"
+            :src="`/api/artworks/${item.id}/image?thumb=1`"
+            :alt="item.title"
+            loading="lazy"
+          />
+          <span v-else class="no-img">{{ item.status === 'removed' ? '已下架' : '无图' }}</span>
+        </div>
+        <div class="info">
+          <h3>{{ item.title }}</h3>
+          <div class="meta">
+            <span class="pill" :class="item.status">{{ labels[item.status] }}</span>
+            <span>{{ fmt(item.updated_at) }}</span>
+            <!-- 动物园状态 -->
+            <span
+              v-if="item.zoo_blocked"
+              class="zoo-tag blocked"
+              title="已被管理员移出抽象动物园"
+            >动物园·已移除</span>
+            <button
+              v-else-if="item.status === 'published'"
+              class="zoo-tag"
+              :class="{ on: item.in_zoo }"
+              :disabled="zooBusy === item.id"
+              :title="item.in_zoo ? '点击退出抽象动物园' : '点击加入抽象动物园'"
+              @click="toggleZoo(item)"
+            >
+              🦑 动物园 {{ item.in_zoo ? '开' : '关' }}
+            </button>
+          </div>
+        </div>
+        <div class="act">
+          <button
+            v-if="item.status === 'published'"
+            class="btn btn-sm"
+            @click="router.push(`/artwork/${item.id}`)"
+          >
+            查看
+          </button>
+
+          <!-- 草稿 -->
+          <template v-if="item.status === 'draft'">
+            <button class="btn btn-sm" @click="router.push(`/studio?id=${item.id}`)">编辑</button>
+            <button class="btn btn-sm btn-primary" @click="publish(item)">发布</button>
+          </template>
+
+          <!-- 已发布 -->
+          <template v-else-if="item.status === 'published'">
+            <button class="btn btn-sm" @click="router.push(`/studio?id=${item.id}`)">编辑</button>
+            <button class="btn btn-sm" @click="unpublish(item)">下架</button>
+          </template>
+
+          <!-- 已下架 -->
+          <template v-else>
+            <button class="btn btn-sm btn-primary" @click="restore(item)">重新上架</button>
+            <button class="btn btn-sm btn-danger" @click="openPurge(item)">彻底删除</button>
+          </template>
+        </div>
+      </article>
+    </div>
+
+    <!-- 彻底删除确认弹窗：必须输入完整标题 -->
+    <div v-if="purgeTarget" class="modal-mask" @click.self="closePurge">
+      <div class="modal-card danger-card">
+        <h3>彻底删除「{{ purgeTarget.title }}」</h3>
+
+        <div class="danger-notice">
+          <strong>此操作不可恢复</strong>
+          <span>作品记录与图片文件将被永久删除，无法通过「撤销」或「重新上架」找回。</span>
+        </div>
+
+        <div class="field">
+          <label>请输入作品标题以确认：<code>{{ purgeTarget.title }}</code></label>
+          <input
+            v-model="purgeInput"
+            type="text"
+            :placeholder="purgeTarget.title"
+            autocomplete="off"
+            @keyup.enter="confirmPurge"
+          />
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn btn-sm" @click="closePurge">取消</button>
+          <button
+            class="btn btn-sm btn-danger"
+            :disabled="!purgeMatched || purging"
+            @click="confirmPurge"
+          >
+            {{ purging ? '删除中…' : '确认彻底删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.view {
+  padding: 28px 0 60px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+h1 {
+  font-size: 24px;
+  font-weight: 800;
+}
+.alert {
+  color: var(--muted);
+  font-size: 14px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  padding: 24px;
+  text-align: center;
+}
+.alert.error {
+  color: #ff9b8a;
+  border-color: rgba(232, 115, 74, 0.35);
+}
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.thumb {
+  width: 96px;
+  height: 60px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.no-img {
+  font-size: 12px;
+  color: var(--muted);
+}
+.info {
+  flex: 1;
+  min-width: 0;
+}
+.info h3 {
+  font-size: 15px;
+  margin-bottom: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* 动物园开关 */
+.zoo-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.18s;
+}
+.zoo-tag:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink-2); }
+.zoo-tag.on {
+  color: #a8e9c6;
+  border-color: rgba(77, 201, 138, 0.35);
+  background: rgba(77, 201, 138, 0.08);
+}
+.zoo-tag.blocked {
+  color: #ffb4a6;
+  border-color: rgba(224, 92, 92, 0.3);
+  background: rgba(224, 92, 92, 0.08);
+  cursor: default;
+}
+.zoo-tag:disabled { opacity: 0.5; cursor: wait; }
+
+/* 彻底删除确认弹窗 */
+.danger-card {
+  border-color: rgba(224, 92, 92, 0.35);
+}
+
+.danger-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(224, 92, 92, 0.35);
+  background: rgba(224, 92, 92, 0.08);
+  font-size: 12.5px;
+  color: #ffb4a6;
+  line-height: 1.6;
+}
+
+.danger-notice strong {
+  font-size: 13px;
+  color: #ff8f7f;
+}
+
+.danger-card code {
+  background: rgba(242, 239, 232, 0.08);
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--ink);
+  font-size: 12px;
+}
+</style>

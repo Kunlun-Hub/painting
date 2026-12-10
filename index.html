@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>渲 · 文字艺术站 — 测试页</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0a0f'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23e8734a'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0b0a0f;
+    --bg2:#12101a;
+    --ink:#f4f1ea;
+    --muted:#8d8898;
+    --line:rgba(244,241,234,.12);
+    --accent:#e8734a;
+    --accent2:#7c5cff;
+    --gold:#dcb35c;
+    --ok:#4dd08a;
+    --warn:#e8b34a;
+    --radius:16px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg);
+    color:var(--ink);
+    font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,sans-serif;
+    line-height:1.7;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+  /* 背景光斑 */
+  .blobs{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+  .blob{position:absolute;border-radius:50%;filter:blur(90px);opacity:.32;animation:float 18s ease-in-out infinite}
+  .b1{width:52vw;height:52vw;background:#e8734a;top:-18vw;left:-12vw}
+  .b2{width:44vw;height:44vw;background:#7c5cff;top:20vh;right:-14vw;animation-delay:-6s}
+  .b3{width:36vw;height:36vw;background:#2f8f7a;bottom:-14vw;left:24vw;animation-delay:-11s}
+  @keyframes float{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(3vw,-4vh) scale(1.12)}}
+  /* 纸纹噪点 */
+  .grain{position:fixed;inset:0;z-index:1;pointer-events:none;opacity:.05;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
+  .wrap{position:relative;z-index:2;max-width:1120px;margin:0 auto;padding:0 22px}
+
+  /* 顶栏 */
+  header{position:sticky;top:0;z-index:40;backdrop-filter:blur(14px);
+    background:rgba(11,10,15,.72);border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;justify-content:space-between;height:64px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.16em;font-size:15px}
+  .logo .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
+  .nav-links{display:flex;gap:26px;font-size:14px;color:var(--muted)}
+  .nav-links a{color:inherit;text-decoration:none;transition:.2s}
+  .nav-links a:hover{color:var(--ink)}
+  .nav-act{display:flex;gap:10px;align-items:center}
+
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--ink);
+    padding:9px 18px;border-radius:999px;font-size:14px;cursor:pointer;
+    transition:.22s;font-family:inherit;white-space:nowrap}
+  .btn:hover{background:rgba(255,255,255,.09);transform:translateY(-1px)}
+  .btn-primary{background:linear-gradient(135deg,var(--accent),#c94f2b);border-color:transparent;
+    font-weight:600;box-shadow:0 8px 26px rgba(232,115,74,.28)}
+  .btn-primary:hover{box-shadow:0 12px 32px rgba(232,115,74,.42)}
+  .btn-ghost{background:transparent}
+  .btn-sm{padding:7px 14px;font-size:13px}
+
+  /* Hero */
+  .hero{padding:88px 0 64px;text-align:center;position:relative}
+  .kicker{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;letter-spacing:.22em;
+    color:var(--gold);border:1px solid rgba(220,179,92,.35);background:rgba(220,179,92,.07);
+    padding:6px 16px;border-radius:999px;text-transform:uppercase}
+  h1{font-size:clamp(38px,7.2vw,80px);line-height:1.05;margin:26px 0 18px;font-weight:900;letter-spacing:-.02em}
+  h1 .grad{background:linear-gradient(112deg,#f9d9a0,#e8734a 42%,#7c5cff);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{max-width:600px;margin:0 auto;color:var(--muted);font-size:16px}
+  .hero-actions{display:flex;gap:12px;justify-content:center;margin-top:34px;flex-wrap:wrap}
+
+  /* 状态条 */
+  .status{display:flex;align-items:center;gap:12px;justify-content:center;flex-wrap:wrap;
+    margin:34px auto 0;padding:11px 18px;border:1px dashed rgba(77,208,138,.35);
+    background:rgba(77,208,138,.06);border-radius:12px;font-size:13px;color:#a8e9c6;max-width:760px}
+  .pulse{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(77,208,138,.6);
+    animation:pulse 2s infinite;flex:none}
+  @keyframes pulse{70%{box-shadow:0 0 0 9px rgba(77,208,138,0)}100%{box-shadow:0 0 0 0 rgba(77,208,138,0)}}
+
+  /* 区块标题 */
+  section{padding:56px 0}
+  .sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;
+    margin-bottom:26px;padding-bottom:14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .sec-head h2{font-size:26px;font-weight:800;letter-spacing:-.01em;display:flex;align-items:center;gap:12px}
+  .sec-head h2 .num{font-size:13px;color:var(--accent);font-weight:700;letter-spacing:.16em;
+    border:1px solid rgba(232,115,74,.4);padding:3px 9px;border-radius:6px}
+  .sec-head p{color:var(--muted);font-size:13.5px}
+
+  /* 画板 */
+  .studio{display:grid;grid-template-columns:1fr 258px;gap:20px;align-items:start}
+  .canvas-card{border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;
+    background:linear-gradient(180deg,#17141f,#100e17);box-shadow:0 24px 60px rgba(0,0,0,.45)}
+  .canvas-bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);
+    background:rgba(255,255,255,.02);flex-wrap:wrap}
+  .tag{font-size:11.5px;color:var(--muted);letter-spacing:.1em;text-transform:uppercase}
+  .spacer{flex:1}
+  canvas{display:block;width:100%;height:auto;touch-action:none;cursor:crosshair;background:#0e0c14}
+  .tools{display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);
+    border-radius:var(--radius);padding:18px;background:rgba(255,255,255,.025)}
+  .tool-group label{display:block;font-size:12px;color:var(--muted);letter-spacing:.08em;margin-bottom:9px}
+  .swatches{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+  .sw{width:100%;aspect-ratio:1;border-radius:8px;cursor:pointer;border:2px solid transparent;transition:.15s}
+  .sw:hover{transform:scale(1.1)}
+  .sw.on{border-color:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.18)}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  input[type=color]{width:100%;height:34px;background:none;border:1px solid var(--line);
+    border-radius:8px;cursor:pointer;padding:2px}
+  .tool-list{display:flex;flex-direction:column;gap:8px}
+  .tool-list .btn{width:100%}
+
+  /* 作品墙 */
+  .gallery{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .card{position:relative;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;
+    background:linear-gradient(160deg,#191622,#100e17);min-height:228px;transition:.3s}
+  .card:hover{transform:translateY(-4px);border-color:rgba(232,115,74,.4)}
+  .card-art{height:150px;display:flex;align-items:center;justify-content:center;font-size:34px;
+    font-weight:900;letter-spacing:.04em;position:relative;overflow:hidden}
+  .a1{background:linear-gradient(135deg,#2a1a3d,#5d2f6b 60%,#c94f2b)}
+  .a2{background:linear-gradient(135deg,#123028,#2f8f7a 65%,#dcb35c)}
+  .a3{background:linear-gradient(135deg,#1b2340,#3b4b8f 60%,#7c5cff)}
+  .card-art span{color:rgba(255,255,255,.94);text-shadow:0 3px 26px rgba(0,0,0,.5)}
+  .card-body{padding:13px 15px 15px}
+  .card-body h3{font-size:15px;font-weight:700;margin-bottom:4px}
+  .card-body .meta{font-size:12px;color:var(--muted);display:flex;justify-content:space-between}
+  /* 未登录遮罩 */
+  body.locked .card-art{filter:blur(13px) saturate(.5);transform:scale(1.1)}
+  body.locked .card-body{filter:blur(5px)}
+  .lock-veil{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;
+    justify-content:center;gap:10px;background:rgba(11,10,15,.5);z-index:3;text-align:center;padding:16px}
+  body.locked .lock-veil{display:flex}
+  .lock-veil .ico{font-size:26px}
+  .lock-veil small{color:var(--muted);font-size:12px;display:block}
+  .lock-note{display:flex;align-items:center;gap:10px;margin-top:18px;padding:13px 16px;
+    border:1px solid rgba(232,179,74,.3);background:rgba(232,179,74,.07);border-radius:12px;
+    font-size:13px;color:#f0d9a8}
+
+  /* 特性 */
+  .feats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+  .feat{border:1px solid var(--line);border-radius:var(--radius);padding:20px;background:rgba(255,255,255,.022)}
+  .feat .n{font-size:12px;color:var(--accent);letter-spacing:.16em;margin-bottom:10px}
+  .feat h4{font-size:15px;margin-bottom:7px}
+  .feat p{font-size:13px;color:var(--muted);line-height:1.65}
+
+  /* 页脚 */
+  footer{border-top:1px solid var(--line);margin-top:40px;padding:34px 0 44px;color:var(--muted);font-size:13px}
+  .foot-grid{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap}
+  .foot-grid code{background:rgba(255,255,255,.06);padding:2px 7px;border-radius:5px;font-size:12px}
+
+  /* 弹窗 */
+  .modal{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;
+    background:rgba(6,5,10,.78);backdrop-filter:blur(6px);padding:20px}
+  .modal.open{display:flex}
+  .modal-box{width:100%;max-width:408px;border:1px solid var(--line);border-radius:20px;
+    background:linear-gradient(180deg,#17141f,#0e0c14);padding:30px;position:relative;
+    box-shadow:0 32px 80px rgba(0,0,0,.65);animation:pop .25s ease}
+  @keyframes pop{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:none}}
+  .modal-box .x{position:absolute;top:16px;right:16px;width:30px;height:30px;border-radius:8px;
+    border:1px solid var(--line);background:none;color:var(--muted);cursor:pointer;font-size:16px}
+  .modal-box .x:hover{color:var(--ink);background:rgba(255,255,255,.07)}
+  .modal-box h3{font-size:21px;margin-bottom:6px}
+  .modal-box .hint{font-size:13px;color:var(--muted);margin-bottom:20px}
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:7px}
+  .field input{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line);
+    border-radius:10px;padding:11px 13px;color:var(--ink);font-size:14px;font-family:inherit;outline:none;transition:.2s}
+  .field input:focus{border-color:var(--accent);background:rgba(255,255,255,.08)}
+  .modal-box .btn{width:100%;margin-top:6px}
+  .switch{text-align:center;font-size:13px;color:var(--muted);margin-top:16px}
+  .switch a{color:var(--accent);cursor:pointer;text-decoration:none}
+  .notice{font-size:12px;color:var(--muted);background:rgba(124,92,255,.09);
+    border:1px solid rgba(124,92,255,.25);border-radius:10px;padding:10px 12px;margin-top:16px;line-height:1.6}
+
+  /* toast */
+  .toast{position:fixed;left:50%;bottom:34px;transform:translate(-50%,20px);z-index:200;
+    background:rgba(24,21,32,.96);border:1px solid var(--line);color:var(--ink);
+    padding:11px 20px;border-radius:999px;font-size:13.5px;opacity:0;transition:.3s;pointer-events:none;
+    box-shadow:0 16px 40px rgba(0,0,0,.5);max-width:86vw;text-align:center}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+
+  @media(max-width:900px){
+    .studio{grid-template-columns:1fr}
+    .tools{flex-direction:row;flex-wrap:wrap}
+    .tool-group{flex:1 1 140px}
+    .gallery{grid-template-columns:1fr}
+    .feats{grid-template-columns:1fr 1fr}
+    .nav-links{display:none}
+  }
+  @media(max-width:560px){
+    .feats{grid-template-columns:1fr}
+    .hero{padding:56px 0 40px}
+  }
+</style>
+</head>
+<body class="locked">
+<div class="blobs"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+<div class="grain"></div>
+
+<header>
+  <div class="wrap nav">
+    <div class="logo"><span class="dot"></span>渲 · AND888</div>
+    <nav class="nav-links">
+      <a href="#studio">创作台</a>
+      <a href="#gallery">作品墙</a>
+      <a href="#about">关于</a>
+    </nav>
+    <div class="nav-act">
+      <button class="btn btn-sm btn-ghost" id="btnLogin">登录</button>
+      <button class="btn btn-sm btn-primary" id="btnReg">注册</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="kicker">测试部署 · 静态版</div>
+    <h1>把文字<br><span class="grad">涂成艺术</span></h1>
+    <p class="sub">在画布上自由涂鸦、叠加文字，做成属于你的艺术卡片。注册后作品才会出现在作品墙 —— 未登录访客只能看到一层雾。</p>
+    <div class="hero-actions">
+      <button class="btn btn-primary" id="btnTry">开始涂鸦</button>
+      <button class="btn" id="btnDemo">模拟登录（演示）</button>
+    </div>
+    <div class="status">
+      <span class="pulse"></span>
+      <span>部署成功 · Nginx (Docker) 已运行 · 本页为纯静态测试页，后端接口尚未接入</span>
+    </div>
+  </section>
+
+  <section id="studio">
+    <div class="sec-head">
+      <h2><span class="num">01</span>创作台</h2>
+      <p>手绘 / 文字 / 橡皮 / 撤销 / 导出 PNG —— 全部在浏览器本地完成</p>
+    </div>
+    <div class="studio">
+      <div class="canvas-card">
+        <div class="canvas-bar">
+          <span class="tag">Canvas</span>
+          <span class="spacer"></span>
+          <button class="btn btn-sm" id="tUndo">撤销</button>
+          <button class="btn btn-sm" id="tClear">清空</button>
+          <button class="btn btn-sm btn-primary" id="tSave">导出 PNG</button>
+        </div>
+        <canvas id="pad" width="1600" height="1000"></canvas>
+      </div>
+      <aside class="tools">
+        <div class="tool-group">
+          <label>颜色</label>
+          <div class="swatches" id="swatches"></div>
+        </div>
+        <div class="tool-group">
+          <label>自定义颜色</label>
+          <input type="color" id="picker" value="#e8734a">
+        </div>
+        <div class="tool-group">
+          <label>笔触粗细 <span id="sizeVal">8</span> px</label>
+          <input type="range" id="size" min="1" max="60" value="8">
+        </div>
+        <div class="tool-group">
+          <label>工具</label>
+          <div class="tool-list">
+            <button class="btn btn-sm" id="tBrush">🖌 画笔</button>
+            <button class="btn btn-sm" id="tEraser">🧽 橡皮</button>
+            <button class="btn btn-sm" id="tText">🔤 插入文字</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section id="gallery">
+    <div class="sec-head">
+      <h2><span class="num">02</span>作品墙</h2>
+      <p id="galleryState">未登录 · 内容已遮蔽</p>
+    </div>
+    <div class="gallery">
+      <article class="card">
+        <div class="card-art a1"><span>山海</span></div>
+        <div class="card-body"><h3>山海之间</h3><div class="meta"><span>@野川</span><span>03-12</span></div></div>
+        <div class="lock-veil"><div class="ico">🔒</div><strong>仅注册用户可见</strong><small>登录后查看完整作品</small></div>
+      </article>
+      <article class="card">
+        <div class="card-art a2"><span>浮生</span></div>
+        <div class="card-body"><h3>浮生若梦</h3><div class="meta"><span>@青禾</span><span>03-08</span></div></div>
+        <div class="lock-veil"><div class="ico">🔒</div><strong>仅注册用户可见</strong><small>登录后查看完整作品</small></div>
+      </article>
+      <article class="card">
+        <div class="card-art a3"><span>星野</span></div>
+        <div class="card-body"><h3>星野独白</h3><div class="meta"><span>@南舟</span><span>02-27</span></div></div>
+        <div class="lock-veil"><div class="ico">🔒</div><strong>仅注册用户可见</strong><small>登录后查看完整作品</small></div>
+      </article>
+    </div>
+    <div class="lock-note">
+      <span>⚠️</span>
+      <span>遮蔽只是前端效果，用于演示交互。正式版必须由服务端鉴权，未登录请求接口直接返回 401。</span>
+    </div>
+  </section>
+
+  <section id="about">
+    <div class="sec-head">
+      <h2><span class="num">03</span>正式版将具备</h2>
+      <p>当前仅 UI 骨架，业务逻辑待开发</p>
+    </div>
+    <div class="feats">
+      <div class="feat"><div class="n">AUTH</div><h4>注册与登录</h4><p>邮箱注册、密码强哈希、会话管理、密码找回。</p></div>
+      <div class="feat"><div class="n">REVIEW</div><h4>管理员审核</h4><p>新用户注册后为待审核状态，通过后才能浏览与创作。</p></div>
+      <div class="feat"><div class="n">STUDIO</div><h4>涂鸦文字编辑</h4><p>画布绘制 + 文字排版，保存为作品并可发布。</p></div>
+      <div class="feat"><div class="n">ADMIN</div><h4>管理后台</h4><p>审核队列、用户管理、内容下架、操作日志。</p></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot-grid">
+    <div>
+      <div style="color:var(--ink);font-weight:700;margin-bottom:6px">渲 · AND888 艺术站</div>
+      <div>测试页 v0.1 · 静态部署 · Nginx (Docker)<br>域名 <code>and888.cn</code> · 服务器 <code>47.114.111.35</code></div>
+    </div>
+    <div style="text-align:right">
+      <div>渲染时间：<span id="now"></span></div>
+      <div>本页无任何外部依赖，可离线打开</div>
+    </div>
+  </div>
+</footer>
+
+<!-- 登录 / 注册 -->
+<div class="modal" id="modal">
+  <div class="modal-box">
+    <button class="x" id="mClose">✕</button>
+    <h3 id="mTitle">登录</h3>
+    <p class="hint" id="mHint">欢迎回来，继续你的创作。</p>
+
+    <div class="field" id="fUser" style="display:none">
+      <label>昵称</label>
+      <input type="text" id="iUser" placeholder="将展示在作品署名处" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>邮箱</label>
+      <input type="email" id="iMail" placeholder="you@example.com" autocomplete="off">
+    </div>
+    <div class="field">
+      <label>密码</label>
+      <input type="password" id="iPass" placeholder="至少 8 位，含字母与数字" autocomplete="off">
+    </div>
+    <div class="field" id="fPass2" style="display:none">
+      <label>确认密码</label>
+      <input type="password" id="iPass2" placeholder="再次输入密码" autocomplete="off">
+    </div>
+
+    <button class="btn btn-primary" id="mSubmit">登录</button>
+    <div class="switch" id="mSwitch">还没有账号？<a id="toReg">申请注册</a></div>
+    <div class="notice" id="mNotice" style="display:none">
+      注册后需管理员审核通过才能浏览作品墙。审核期间你可以先使用创作台的涂鸦功能。
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var toastEl = $("toast"), toastTimer = null;
+  function toast(msg){
+    toastEl.textContent = msg; toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.classList.remove("show"); }, 2600);
+  }
+
+  /* ---------- 画布 ---------- */
+  var cv = $("pad"), ctx = cv.getContext("2d", { willReadFrequently:true });
+  var W = cv.width, H = cv.height;
+  var color = "#e8734a", size = 8, tool = "brush";
+  var drawing = false, lastX = 0, lastY = 0;
+  var undoStack = [];
+
+  function paintBg(){
+    ctx.fillStyle = "#0e0c14"; ctx.fillRect(0,0,W,H);
+    // 微弱的纸面渐变，增加艺术感
+    var g = ctx.createRadialGradient(W*0.32,H*0.28,60,W*0.5,H*0.5,W*0.85);
+    g.addColorStop(0,"rgba(124,92,255,.10)");
+    g.addColorStop(.55,"rgba(232,115,74,.05)");
+    g.addColorStop(1,"rgba(0,0,0,0)");
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  }
+  function snapshot(){
+    try{ undoStack.push(ctx.getImageData(0,0,W,H)); }catch(e){}
+    if(undoStack.length > 20) undoStack.shift();
+  }
+  function reset(){ paintBg(); undoStack = []; }
+
+  function pos(e){
+    var r = cv.getBoundingClientRect();
+    var x = (e.clientX - r.left) * (W / r.width);
+    var y = (e.clientY - r.top) * (H / r.height);
+    return { x: x, y: y };
+  }
+
+  function start(e){
+    e.preventDefault();
+    if(tool === "text"){ placeText(e); return; }
+    snapshot();
+    drawing = true;
+    var p = pos(e); lastX = p.x; lastY = p.y;
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.globalCompositeOperation = (tool === "eraser") ? "source-over" : "source-over";
+    ctx.strokeStyle = (tool === "eraser") ? "#0e0c14" : color;
+    ctx.lineWidth = (tool === "eraser") ? Math.max(size*2.2, 14) : size;
+    ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(p.x+.1,p.y+.1); ctx.stroke();
+  }
+  function move(e){
+    if(!drawing) return;
+    e.preventDefault();
+    var p = pos(e);
+    ctx.lineTo(p.x, p.y); ctx.stroke();
+    lastX = p.x; lastY = p.y;
+  }
+  function end(){ drawing = false; }
+
+  cv.addEventListener("pointerdown", start);
+  cv.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
+
+  function placeText(e){
+    var txt = window.prompt("输入要放进画面的文字：", "艺术");
+    if(!txt) return;
+    snapshot();
+    var p = pos(e);
+    var fs = Math.max(28, size * 8);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = color;
+    ctx.font = "900 " + fs + "px 'PingFang SC','Microsoft YaHei',sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = "rgba(0,0,0,.55)"; ctx.shadowBlur = 18;
+    ctx.fillText(txt, p.x, p.y);
+    ctx.shadowBlur = 0;
+    toast("已插入文字：「" + txt + "」");
+  }
+
+  $("tUndo").onclick = function(){
+    if(!undoStack.length){ toast("没有可撤销的操作"); return; }
+    ctx.putImageData(undoStack.pop(), 0, 0);
+  };
+  $("tClear").onclick = function(){
+    snapshot(); paintBg(); toast("画布已清空");
+  };
+  $("tSave").onclick = function(){
+    var a = document.createElement("a");
+    a.download = "and888-art-" + Date.now() + ".png";
+    a.href = cv.toDataURL("image/png");
+    a.click();
+    toast("已导出 PNG（演示版仅本地下载，正式版会提交到服务器）");
+  };
+
+  /* 调色板 */
+  var colors = ["#e8734a","#dcb35c","#7c5cff","#2f8f7a","#f4f1ea","#ff5c8a"];
+  var box = $("swatches");
+  colors.forEach(function(c, i){
+    var d = document.createElement("div");
+    d.className = "sw" + (i === 0 ? " on" : "");
+    d.style.background = c;
+    d.onclick = function(){
+      color = c; tool = "brush"; syncTools();
+      [].forEach.call(box.children, function(n){ n.classList.remove("on"); });
+      d.classList.add("on");
+    };
+    box.appendChild(d);
+  });
+
+  var picker = $("picker");
+  picker.oninput = function(){ color = picker.value; tool = "brush"; syncTools(); };
+
+  var sizeEl = $("size"), sizeVal = $("sizeVal");
+  sizeEl.oninput = function(){ size = +sizeEl.value; sizeVal.textContent = size; };
+
+  function syncTools(){
+    $("tBrush").style.borderColor = (tool === "brush") ? "var(--accent)" : "var(--line)";
+    $("tEraser").style.borderColor = (tool === "eraser") ? "var(--accent)" : "var(--line)";
+    $("tText").style.borderColor = (tool === "text") ? "var(--accent)" : "var(--line)";
+  }
+  $("tBrush").onclick = function(){ tool = "brush"; syncTools(); toast("画笔"); };
+  $("tEraser").onclick = function(){ tool = "eraser"; syncTools(); toast("橡皮"); };
+  $("tText").onclick = function(){ tool = "text"; syncTools(); toast("点击画面任意位置放置文字"); };
+
+  /* ---------- 登录 / 注册 ---------- */
+  var modal = $("modal"), mode = "login";
+  var logged = false;
+
+  function setMode(m){
+    mode = m;
+    var isReg = (m === "register");
+    $("mTitle").textContent = isReg ? "申请注册" : "登录";
+    $("mHint").textContent = isReg ? "提交后需管理员审核，通过即可浏览与发布。" : "欢迎回来，继续你的创作。";
+    $("mSubmit").textContent = isReg ? "提交注册申请" : "登录";
+    $("fUser").style.display = isReg ? "block" : "none";
+    $("fPass2").style.display = isReg ? "block" : "none";
+    $("mNotice").style.display = isReg ? "block" : "none";
+    $("mSwitch").innerHTML = isReg
+      ? '已有账号？<a id="toLogin">直接登录</a>'
+      : '还没有账号？<a id="toReg">申请注册</a>';
+    var a = $("mSwitch").querySelector("a");
+    if(a) a.onclick = function(){ setMode(isReg ? "login" : "register"); };
+  }
+  function openModal(m){ setMode(m || "login"); modal.classList.add("open"); }
+  function closeModal(){ modal.classList.remove("open"); }
+
+  $("btnLogin").onclick = function(){ openModal("login"); };
+  $("btnReg").onclick = function(){ openModal("register"); };
+  $("btnTry").onclick = function(){
+    document.getElementById("studio").scrollIntoView({ behavior:"smooth" });
+  };
+  $("mClose").onclick = closeModal;
+  modal.addEventListener("click", function(e){ if(e.target === modal) closeModal(); });
+  document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeModal(); });
+
+  $("mSubmit").onclick = function(){
+    var mail = $("iMail").value.trim(), pass = $("iPass").value;
+    if(mode === "register"){
+      var user = $("iUser").value.trim(), pass2 = $("iPass2").value;
+      if(!user){ toast("请填写昵称"); return; }
+      if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)){ toast("邮箱格式不正确"); return; }
+      if(pass.length < 8){ toast("密码至少 8 位"); return; }
+      if(pass !== pass2){ toast("两次输入的密码不一致"); return; }
+      closeModal();
+      toast("已提交注册申请（演示）— 正式版会进入管理员审核队列");
+      return;
+    }
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)){ toast("邮箱格式不正确"); return; }
+    if(!pass){ toast("请输入密码"); return; }
+    closeModal();
+    toast("登录成功（演示）— 后端接口尚未接入");
+    doLogin();
+  };
+
+  function doLogin(){
+    logged = true;
+    document.body.classList.remove("locked");
+    $("galleryState").textContent = "已登录 · 内容可见";
+    $("btnLogin").textContent = "我的";
+    $("btnReg").textContent = "退出";
+    $("btnReg").onclick = doLogout;
+    $("btnLogin").onclick = function(){ toast("正式版将进入个人中心"); };
+    $("btnDemo").textContent = "已登录（演示）";
+  }
+  function doLogout(){
+    logged = false;
+    document.body.classList.add("locked");
+    $("galleryState").textContent = "未登录 · 内容已遮蔽";
+    $("btnLogin").textContent = "登录";
+    $("btnReg").textContent = "注册";
+    $("btnReg").onclick = function(){ openModal("register"); };
+    $("btnLogin").onclick = function(){ openModal("login"); };
+    $("btnDemo").textContent = "模拟登录（演示）";
+    toast("已退出（演示）");
+  }
+  $("btnDemo").onclick = function(){ logged ? doLogout() : doLogin(); };
+
+  /* ---------- 初始化 ---------- */
+  reset(); syncTools();
+  $("now").textContent = new Date().toLocaleString("zh-CN", { hour12:false });
+})();
+</script>
+</body>
+</html>
