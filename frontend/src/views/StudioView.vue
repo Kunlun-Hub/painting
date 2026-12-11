@@ -474,9 +474,11 @@ function onTouchMove(event: TouchEvent): void {
   const midX = (a.clientX + b.clientX) / 2;
   const midY = (a.clientY + b.clientY) / 2;
   setZoom((pinchZoom * distance) / pinchStart);
-  // setZoom 已按比例伸缩平移量，这里再叠加双指中点的位移
+  // setZoom 已按比例伸缩平移量，这里再叠加双指中点自上次移动以来的位移
   pan.x += midX - pinchMidX;
   pan.y += midY - pinchMidY;
+  pinchMidX = midX;
+  pinchMidY = midY;
   clampPan();
   event.preventDefault();
 }
