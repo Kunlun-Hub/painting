@@ -235,7 +235,8 @@ export function useCanvasEditor() {
     if (pointCount < 1) return;
 
     const size = Math.max(1, stroke.width);
-    const step = Math.max(0.8, size * (stroke.spacing ?? 0.7));
+    // 最小步长允许到 0.5px：间距调得足够小时图章彼此重叠，形成连贯笔画
+    const step = Math.max(0.5, size * (stroke.spacing ?? 0.7));
     const baseRot = ((stroke.stampRotation ?? 0) * Math.PI) / 180;
     const jitterA = ((stroke.stampJitter ?? 0) * Math.PI) / 180;
     const sizeJitter = Math.max(0, Math.min(1, stroke.stampSizeJitter ?? 0));
@@ -1237,6 +1238,15 @@ export function useCanvasEditor() {
         points: s.points,
         style: s.style ?? 'pen',
         widths: s.widths,
+        ...(s.style === 'stamp'
+          ? {
+              shape: s.shape,
+              spacing: s.spacing,
+              stampRotation: s.stampRotation,
+              stampJitter: s.stampJitter,
+              stampSizeJitter: s.stampSizeJitter,
+            }
+          : {}),
         layerId: s.layerId,
       })),
       texts: doc.texts,
@@ -1277,6 +1287,21 @@ export function useCanvasEditor() {
             points: Array.isArray(s.points) ? s.points.map(Number) : [],
             style: (s.style ?? 'pen') as BrushStyle,
             widths: Array.isArray(s.widths) ? s.widths.map(Number) : undefined,
+            ...(s.style === 'stamp'
+              ? {
+                  shape: (typeof s.shape === 'string' ? s.shape : 'circle') as StampShape,
+                  spacing: Number.isFinite(Number(s.spacing)) ? Number(s.spacing) : undefined,
+                  stampRotation: Number.isFinite(Number(s.stampRotation))
+                    ? Number(s.stampRotation)
+                    : undefined,
+                  stampJitter: Number.isFinite(Number(s.stampJitter))
+                    ? Number(s.stampJitter)
+                    : undefined,
+                  stampSizeJitter: Number.isFinite(Number(s.stampSizeJitter))
+                    ? Number(s.stampSizeJitter)
+                    : undefined,
+                }
+              : {}),
             layerId: typeof s.layerId === 'string' ? s.layerId : LAYER_STROKE,
           }))
         : [];

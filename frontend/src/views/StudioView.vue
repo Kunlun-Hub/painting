@@ -886,7 +886,7 @@ watch(title, () => {
 
             <div>
               <div class="field-label"><span>间距</span><span class="val">{{ editor.editor.stampSpacing.toFixed(2) }}×</span></div>
-              <input v-range-fill v-model.number="editor.editor.stampSpacing" type="range" min="0.3" max="2.5" step="0.05" />
+              <input v-range-fill v-model.number="editor.editor.stampSpacing" type="range" min="0.05" max="2.5" step="0.05" />
             </div>
 
             <div>

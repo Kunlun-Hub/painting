@@ -99,7 +99,27 @@ function validateCanvasJson(raw: string): string {
   const stringOr = (value: unknown, fallback: string): string =>
     typeof value === 'string' ? value : fallback;
 
-  const BRUSH_STYLES = new Set(['pen', 'brush', 'marker', 'highlighter', 'spray']);
+  const BRUSH_STYLES = new Set([
+    'pen',
+    'brush',
+    'marker',
+    'highlighter',
+    'spray',
+    'square',
+    'stamp',
+  ]);
+  const STAMP_SHAPES = new Set([
+    'circle',
+    'square',
+    'triangle',
+    'star',
+    'heart',
+    'leaf',
+    'diamond',
+    'cross',
+    'cloud',
+    'petal',
+  ]);
   const BG_STYLES = new Set(['dark', 'solid', 'gradient', 'paper', 'grid', 'transparent']);
 
   // ---------- 背景（v2） ----------
@@ -171,6 +191,18 @@ function validateCanvasJson(raw: string): string {
       widths = s.widths.map((v) => Math.min(Math.max(numberOr(v, 8), 0.5), 400));
     }
 
+    // 形状笔：图章形状与间距/旋转参数（旧数据没有这些字段时按默认值渲染）
+    const stampExtras =
+      style === 'stamp'
+        ? {
+            shape: STAMP_SHAPES.has(String(s.shape)) ? String(s.shape) : 'circle',
+            spacing: Math.min(Math.max(numberOr(s.spacing, 0.7), 0.02), 5),
+            stampRotation: Math.min(Math.max(numberOr(s.stampRotation, 0), -360), 360),
+            stampJitter: Math.min(Math.max(numberOr(s.stampJitter, 0), 0), 180),
+            stampSizeJitter: Math.min(Math.max(numberOr(s.stampSizeJitter, 0), 0), 1),
+          }
+        : {};
+
     return {
       tool,
       color: stringOr(s.color, '#f4f1ea').slice(0, 32),
@@ -179,6 +211,7 @@ function validateCanvasJson(raw: string): string {
       points: s.points.map((v) => Math.round((v as number) * 100) / 100),
       style,
       ...(widths ? { widths } : {}),
+      ...stampExtras,
       layerId: stringOr(s.layerId, '').slice(0, 64) || undefined,
     };
   });
@@ -810,10 +843,11 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
         : row.image_path;
     if (!file || !fs.existsSync(file)) throw Errors.notFound('图片不存在');
 
-    // 文件名不可变，私有长缓存；private 已能阻止中间代理缓存
+    // 作品图会随编辑覆盖（URL 不变），必须让浏览器用 ETag 重新验证；
+    // 未修改时返回 304，修改后立刻拿到新缩略图/详情图。
     return sendCachedFile(request, reply, file, {
       contentType: wantThumb || hasFull ? 'image/webp' : 'image/png',
-      cacheControl: 'private, max-age=86400, immutable',
+      cacheControl: 'private, no-cache',
     });
   });
 }
