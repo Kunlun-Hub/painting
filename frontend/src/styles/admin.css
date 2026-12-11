@@ -1,3 +1,9 @@
+/* ===========================================================
+   管理后台：与前台共用同一套层级与表面语言
+   =========================================================== */
+
+.admin-head { padding-top: 4px; }
+
 .form-grid {
   display: flex;
   flex-direction: column;
@@ -9,31 +15,6 @@
   flex-direction: column;
   gap: 8px;
   margin-bottom: 16px;
-}
-
-.alert {
-  font-size: 13px;
-  border-radius: 10px;
-  padding: 10px 13px;
-  line-height: 1.6;
-}
-
-.alert.success {
-  color: #a8e9c6;
-  background: rgba(77, 208, 138, 0.08);
-  border: 1px solid rgba(77, 208, 138, 0.3);
-}
-
-.alert.error {
-  color: #ffb4a6;
-  background: rgba(232, 115, 74, 0.1);
-  border: 1px solid rgba(232, 115, 74, 0.3);
-}
-
-.alert.pending {
-  color: #f0d9a8;
-  background: rgba(232, 179, 74, 0.08);
-  border: 1px solid rgba(232, 179, 74, 0.3);
 }
 
 .toolbar {
@@ -50,40 +31,36 @@
 
 select,
 input[type="search"] {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--input-bg);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 8px 12px;
   color: var(--ink);
   font-family: inherit;
   font-size: 13px;
   outline: none;
+  transition: border-color 0.18s;
 }
 
 select:focus,
 input[type="search"]:focus {
-  border-color: var(--accent);
+  border-color: rgba(232, 115, 74, 0.55);
 }
 
 .btn-danger {
-  border-color: rgba(232, 115, 74, 0.45);
-  color: #ffb4a6;
+  border-color: rgba(222, 107, 90, 0.38);
+  color: var(--danger-fg);
 }
 
 .btn-danger:hover {
-  background: rgba(232, 115, 74, 0.16);
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  transform: none;
+  background: rgba(222, 107, 90, 0.12);
 }
 
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
+  background: var(--panel-soft);
 }
 
 table {
@@ -102,75 +79,23 @@ td {
 }
 
 th {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  background: rgba(255, 255, 255, 0.03);
+  letter-spacing: 0.08em;
+  background: var(--table-head);
 }
 
 tr:last-child td {
   border-bottom: none;
 }
 
-.pill {
-  display: inline-block;
-  padding: 2px 10px;
-  border-radius: 999px;
+td code,
+code {
+  background: var(--chip-bg);
+  padding: 1px 6px;
+  border-radius: 5px;
   font-size: 12px;
-  border: 1px solid var(--line);
-  color: var(--muted);
-}
-
-.pill.pending {
-  color: #f0d9a8;
-  border-color: rgba(232, 179, 74, 0.4);
-  background: rgba(232, 179, 74, 0.08);
-}
-
-.pill.active {
-  color: #a8e9c6;
-  border-color: rgba(77, 208, 138, 0.4);
-  background: rgba(77, 208, 138, 0.08);
-}
-
-.pill.rejected,
-.pill.banned {
-  color: #ffb4a6;
-  border-color: rgba(232, 115, 74, 0.4);
-  background: rgba(232, 115, 74, 0.08);
-}
-
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 120;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(6, 5, 10, 0.8);
-  padding: 20px;
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 440px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: linear-gradient(180deg, #17141f, #0e0c14);
-  padding: 26px;
-}
-
-.modal-card h3 {
-  font-size: 18px;
-  margin-bottom: 14px;
-}
-
-.modal-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-  margin-top: 18px;
 }
 
 .stat-grid {
@@ -182,21 +107,38 @@ tr:last-child td {
 
 .stat {
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
   padding: 18px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--panel-soft);
 }
 
 .stat .label {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
 }
 
 .stat .value {
   font-size: 30px;
   font-weight: 800;
   margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 26px;
+  border: none;
 }
 
 @media (max-width: 900px) {

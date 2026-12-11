@@ -125,9 +125,14 @@ onMounted(load);
 
 <template>
   <div>
+    <header class="page-head admin-head">
+      <div>
+        <span class="eyebrow">管理后台</span>
+        <h1>作品管理</h1>
+      </div>
+    </header>
+
     <div class="toolbar">
-      <h2 class="title">作品管理</h2>
-      <span class="spacer"></span>
       <select v-model="status" @change="search">
         <option value="">全部状态</option>
         <option value="published">已发布</option>
@@ -244,16 +249,12 @@ onMounted(load);
 </template>
 
 <style scoped>
-.title {
-  font-size: 20px;
-  font-weight: 800;
-}
 .thumb {
   width: 64px;
   height: 40px;
   border-radius: 6px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--chip-bg);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { api, HttpError } from '@/api/client';
 import { toast } from '@/ui/toast';
 import { setUser } from '@/state/auth';
+import AuthShell from '@/components/AuthShell.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -48,75 +49,30 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div class="wrap view">
-    <div class="panel">
-      <h1>重置密码</h1>
-      <p class="muted">输入邮箱收到的验证码并设置新密码。成功后所有旧会话会立即失效。</p>
-
-      <div class="field">
-        <label>邮箱</label>
-        <input v-model="email" type="email" placeholder="you@example.com" />
-      </div>
-      <div class="field">
-        <label>验证码</label>
-        <input v-model="code" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字" />
-      </div>
-      <div class="field">
-        <label>新密码</label>
-        <input v-model="password" type="password" placeholder="至少 8 位，含字母与数字" />
-      </div>
-      <div class="field">
-        <label>确认新密码</label>
-        <input v-model="password2" type="password" placeholder="再次输入新密码" @keyup.enter="submit" />
-      </div>
-
-      <p v-if="error" class="error">{{ error }}</p>
-
-      <button class="btn btn-primary full" :disabled="busy" @click="submit">
-        {{ busy ? '提交中…' : '重置密码' }}
-      </button>
-
-      <div class="switch"><RouterLink to="/login">返回登录</RouterLink></div>
+  <AuthShell title="重置密码" subtitle="输入邮箱收到的验证码，并设置新密码。">
+    <div class="field">
+      <label>邮箱</label>
+      <input v-model="email" type="email" placeholder="you@example.com" />
     </div>
-  </div>
-</template>
+    <div class="field">
+      <label>验证码</label>
+      <input v-model="code" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字" />
+    </div>
+    <div class="field">
+      <label>新密码</label>
+      <input v-model="password" type="password" placeholder="至少 8 位，含字母与数字" />
+    </div>
+    <div class="field">
+      <label>确认新密码</label>
+      <input v-model="password2" type="password" placeholder="再次输入新密码" @keyup.enter="submit" />
+    </div>
 
-<style scoped>
-.view {
-  padding: 64px 0;
-}
-.panel {
-  max-width: 440px;
-  margin: 0 auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: rgba(255, 255, 255, 0.025);
-  padding: 32px;
-}
-h1 {
-  font-size: 26px;
-  margin-bottom: 8px;
-}
-.muted {
-  color: var(--muted);
-  font-size: 13px;
-  margin-bottom: 20px;
-}
-.error {
-  font-size: 13px;
-  color: #ff9b8a;
-  background: rgba(232, 115, 74, 0.1);
-  border: 1px solid rgba(232, 115, 74, 0.3);
-  border-radius: 10px;
-  padding: 9px 12px;
-  margin-bottom: 14px;
-}
-.full {
-  width: 100%;
-}
-.switch {
-  text-align: center;
-  font-size: 13px;
-  margin-top: 16px;
-}
-</style>
+    <p v-if="error" class="alert error">{{ error }}</p>
+
+    <button class="btn btn-primary full" :disabled="busy" @click="submit">
+      {{ busy ? '提交中…' : '重置密码' }}
+    </button>
+
+    <div class="auth-switch"><RouterLink to="/login">返回登录</RouterLink></div>
+  </AuthShell>
+</template>

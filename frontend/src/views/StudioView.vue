@@ -13,6 +13,8 @@ import {
 import { api, HttpError } from '@/api/client';
 import { authState } from '@/state/auth';
 import { toast } from '@/ui/toast';
+import AppIcon from '@/components/AppIcon.vue';
+import ThemeToggle from '@/components/ThemeToggle.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -215,11 +217,11 @@ const statusText = computed(() => {
 });
 
 const toolList = [
-  { key: 'brush', label: '画笔', ico: '✎' },
-  { key: 'eraser', label: '橡皮', ico: '◻' },
-  { key: 'text', label: '文字', ico: 'T' },
-  { key: 'image', label: '图片', ico: '▣' },
-  { key: 'move', label: '移动', ico: '✥' },
+  { key: 'brush', label: '画笔', ico: 'pen' },
+  { key: 'eraser', label: '橡皮', ico: 'eraser' },
+  { key: 'text', label: '文字', ico: 'type' },
+  { key: 'image', label: '图片', ico: 'image' },
+  { key: 'move', label: '移动', ico: 'move' },
 ] as const;
 
 function syncCanvases(): void {
@@ -510,7 +512,7 @@ watch(title, () => {
   <div class="studio">
     <!-- 顶栏 -->
     <div class="studio-bar">
-      <button class="back-btn" title="返回" @click="router.push('/')">←</button>
+      <button class="back-btn" title="返回" @click="router.push('/')"><AppIcon name="arrow-left" :size="16" /></button>
       <div class="brand-mini">
         <span class="mark"></span><span class="main">AND888</span>
       </div>
@@ -526,9 +528,12 @@ watch(title, () => {
       </label>
       <button class="btn btn-sm hide-sm" :disabled="saving" @click="saveDraft(false)">保存</button>
       <button class="btn btn-sm hide-sm" @click="showExport = true">导出</button>
+      <ThemeToggle />
 
       <!-- 移动端：更多操作 -->
-      <button class="btn btn-sm show-sm" title="更多" @click="mobileMenuOpen = true">⋯</button>
+      <button class="btn btn-sm show-sm" title="更多" @click="mobileMenuOpen = true">
+        <AppIcon name="menu" :size="16" />
+      </button>
 
       <button class="btn btn-sm btn-primary" :disabled="saving" @click="publish">发布</button>
     </div>
@@ -538,14 +543,14 @@ watch(title, () => {
       <div class="modal-card">
         <h3>更多操作</h3>
         <div class="mobile-menu">
-          <button class="menu-item" @click="editor.undo(); mobileMenuOpen = false">↶ 撤销</button>
-          <button class="menu-item" @click="editor.redo(); mobileMenuOpen = false">↷ 重做</button>
-          <button class="menu-item" @click="saveDraft(false); mobileMenuOpen = false">💾 保存草稿</button>
-          <button class="menu-item" @click="showExport = true; mobileMenuOpen = false">⬇ 导出图片</button>
+          <button class="menu-item" @click="editor.undo(); mobileMenuOpen = false"><AppIcon name="undo" :size="16" />撤销</button>
+          <button class="menu-item" @click="editor.redo(); mobileMenuOpen = false"><AppIcon name="redo" :size="16" />重做</button>
+          <button class="menu-item" @click="saveDraft(false); mobileMenuOpen = false"><AppIcon name="save" :size="16" />保存草稿</button>
+          <button class="menu-item" @click="showExport = true; mobileMenuOpen = false"><AppIcon name="download" :size="16" />导出图片</button>
           <button class="menu-item" @click="editor.editor.showGuides = !editor.editor.showGuides; mobileMenuOpen = false">
-            {{ editor.editor.showGuides ? '✓ 参考线（开）' : '参考线（关）' }}
+            <AppIcon name="grid" :size="16" />参考线 {{ editor.editor.showGuides ? '开' : '关' }}
           </button>
-          <button class="menu-item danger" @click="editor.clear(); mobileMenuOpen = false">⌫ 清空画布</button>
+          <button class="menu-item danger" @click="editor.clear(); mobileMenuOpen = false"><AppIcon name="trash" :size="16" />清空画布</button>
         </div>
         <div class="modal-actions">
           <button class="btn btn-sm" @click="mobileMenuOpen = false">关闭</button>
@@ -563,13 +568,13 @@ watch(title, () => {
           :class="{ on: editor.editor.tool === tool.key }"
           @click="editor.editor.tool = tool.key; tool.key === 'image' ? pickImage() : null"
         >
-          <span class="ico">{{ tool.ico }}</span>{{ tool.label }}
+          <AppIcon :name="tool.ico" :size="17" />{{ tool.label }}
         </button>
         <div class="divider"></div>
-        <button class="tool" title="清空" @click="editor.clear()"><span class="ico">⌫</span>清空</button>
+        <button class="tool" title="清空" @click="editor.clear()"><AppIcon name="trash" :size="17" />清空</button>
         <!-- 仅移动端显示：打开属性抽屉 -->
         <button class="tool tool-settings" title="设置" @click="openMobilePanel">
-          <span class="ico">⚙</span>设置
+          <AppIcon name="settings" :size="17" />设置
         </button>
       </aside>
 
@@ -633,9 +638,13 @@ watch(title, () => {
           </div>
         </div>
         <div class="zoombar">
-          <button class="btn btn-sm" @click="zoom = Math.max(0.4, zoom - 0.15)">−</button>
+          <button class="btn btn-sm" aria-label="缩小" @click="zoom = Math.max(0.4, zoom - 0.15)">
+            <AppIcon name="minus" :size="14" />
+          </button>
           <span>{{ Math.round(zoom * 100) }}%</span>
-          <button class="btn btn-sm" @click="zoom = Math.min(3, zoom + 0.15)">＋</button>
+          <button class="btn btn-sm" aria-label="放大" @click="zoom = Math.min(3, zoom + 0.15)">
+            <AppIcon name="plus" :size="14" />
+          </button>
         </div>
       </section>
 
@@ -649,7 +658,7 @@ watch(title, () => {
       <aside class="panel" :class="{ 'mobile-open': mobilePanelOpen }">
         <div class="panel-mobile-head">
           <span>属性面板</span>
-          <button class="panel-close" @click="closeMobilePanel">✕</button>
+          <button class="panel-close" @click="closeMobilePanel"><AppIcon name="close" :size="14" /></button>
         </div>
         <div class="tabs">
           <button :class="{ on: panelTab === 'paint' }" @click="panelTab = 'paint'">画笔</button>
@@ -702,7 +711,6 @@ watch(title, () => {
                 :class="{ eraser: editor.editor.tool === 'eraser' }"
                 :style="{ width: `${previewDiameter}px`, height: `${previewDiameter}px` }"
               ></span>
-              <span class="stroke-preview-text">画布上实际粗细</span>
             </div>
           </div>
 
@@ -714,10 +722,6 @@ watch(title, () => {
 
         <!-- 文字 -->
         <template v-else-if="panelTab === 'text'">
-          <div class="hint-box">
-            {{ selText ? '已选中文字，修改会立即生效' : '用「文字」工具点击画布插入文字' }}
-          </div>
-
           <div>
             <div class="field-label"><span>字体</span></div>
             <select
@@ -801,7 +805,6 @@ watch(title, () => {
 
         <!-- 图片 -->
         <template v-else-if="panelTab === 'image'">
-          <div class="hint-box">{{ selImage ? '已选中图片，可调整大小与透明度' : '点「插入图片」选择本地文件' }}</div>
           <button class="btn btn-primary full" @click="pickImage">插入图片</button>
 
           <template v-if="selImage">
@@ -871,8 +874,6 @@ watch(title, () => {
               @input="editor.setBackground({ colorB: ($event.target as HTMLInputElement).value })"
             />
           </div>
-
-          <div class="hint-box">背景不占图层，导出时一并合成。选「透明」可导出无底色 PNG。</div>
         </template>
 
         <!-- 画布尺寸与比例 -->
@@ -881,9 +882,6 @@ watch(title, () => {
             <div class="field-label">
               <span>当前尺寸</span>
               <span class="val">{{ editor.doc.width }} × {{ editor.doc.height }}</span>
-            </div>
-            <div class="hint-box">
-              比例 {{ (editor.doc.width / editor.doc.height).toFixed(2) }} : 1
             </div>
           </div>
 
@@ -918,15 +916,6 @@ watch(title, () => {
               <button :class="{ on: resizeMode === 'fit' }" @click="resizeMode = 'fit'">等比缩放</button>
               <button :class="{ on: resizeMode === 'crop' }" @click="resizeMode = 'crop'">居中不缩放</button>
             </div>
-            <div class="hint-box" style="margin-top: 8px">
-              {{ resizeMode === 'fit'
-                ? '笔迹、文字、图片按新尺寸等比缩放，内容完整保留。'
-                : '内容保持原大小居中，超出新画布的部分会被裁掉（可撤销）。' }}
-            </div>
-          </div>
-
-          <div class="hint-box warn-box">
-            调整画布不会删除已有内容，可用「撤销」还原。建议先保存草稿。
           </div>
         </template>
 
@@ -935,7 +924,7 @@ watch(title, () => {
           <div>
             <div class="field-label">
               <span>图层（从上到下）</span>
-              <button class="mini-btn" @click="addNewLayer">＋ 新建</button>
+              <button class="mini-btn" @click="addNewLayer"><AppIcon name="plus" :size="12" />新建</button>
             </div>
             <div class="layer-list">
               <div
@@ -951,7 +940,7 @@ watch(title, () => {
                   :title="layer.visible === false ? '显示图层' : '隐藏图层'"
                   @click.stop="editor.toggleLayerVisible(layer.id)"
                 >
-                  {{ layer.visible === false ? '◌' : '◉' }}
+                  <AppIcon :name="layer.visible === false ? 'eye-off' : 'eye'" :size="14" />
                 </button>
                 <div class="layer-info">
                   <span class="layer-name">{{ layer.name }}</span>
@@ -963,28 +952,21 @@ watch(title, () => {
                     title="上移"
                     :disabled="index === 0"
                     @click.stop="editor.moveLayer(layer.id, 1)"
-                  >↑</button>
+                  ><AppIcon name="arrow-up" :size="12" /></button>
                   <button
                     class="op-btn"
                     title="下移"
                     :disabled="index === editor.activeLayers().length - 1"
                     @click.stop="editor.moveLayer(layer.id, -1)"
-                  >↓</button>
+                  ><AppIcon name="arrow-down" :size="12" /></button>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="hint-box">
-            点选图层后，新画的笔迹、新插入的文字/图片会进入该图层。
-            「↑↓」调整绘制顺序，越靠上越在前景。
-          </div>
-
           <div>
             <div class="field-label"><span>选中元素</span></div>
-            <div class="hint-box" style="margin-bottom: 8px">
-              {{ selectedLabel }}
-            </div>
+            <div class="selected-info">{{ selectedLabel }}</div>
             <div v-if="editor.editor.selectedTextId || editor.editor.selectedImageId" class="seg2">
               <button
                 v-for="layer in editor.activeLayers()"
@@ -992,13 +974,9 @@ watch(title, () => {
                 class="assign-btn"
                 @click="editor.assignSelectedToLayer(layer.id); toast('已移动到 ' + layer.name)"
               >
-                → {{ layer.name }}
+                移至 {{ layer.name }}
               </button>
             </div>
-          </div>
-
-          <div class="hint-box warn-box">
-            图层只影响显示顺序与归属，不会删除任何内容。
           </div>
         </template>
       </aside>
@@ -1059,11 +1037,12 @@ watch(title, () => {
   gap: 10px;
   padding: 0 14px;
   border-bottom: 1px solid var(--line);
-  background: rgba(10, 9, 13, 0.9);
+  background: var(--topbar-bg);
 }
 .back-btn {
   width: 32px; height: 32px; border-radius: 8px;
-  border: 1px solid var(--line); background: none; color: var(--muted); font-size: 15px;
+  border: 1px solid var(--line); background: none; color: var(--muted);
+  display: grid; place-items: center;
 }
 .back-btn:hover { color: var(--ink); background: var(--glass); }
 .brand-mini { display: flex; align-items: center; gap: 8px; }
@@ -1103,7 +1082,6 @@ watch(title, () => {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 3px; font-size: 10.5px; transition: 0.15s;
 }
-.tool .ico { font-size: 16px; line-height: 1; }
 .tool:hover { color: var(--ink); background: var(--glass); }
 .tool.on { color: var(--ink); background: var(--accent-soft); border-color: rgba(232, 115, 74, 0.35); }
 .toolrail .divider { width: 28px; height: 1px; background: var(--line); margin: 6px 0; }
@@ -1111,7 +1089,7 @@ watch(title, () => {
 .stage-area {
   flex: 1; min-width: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 10px; padding: 18px;
-  background: radial-gradient(circle at 50% 40%, rgba(124, 92, 255, 0.05), transparent 60%), #08070b;
+  background: radial-gradient(circle at 50% 40%, rgba(201, 168, 106, 0.05), transparent 60%), #08070b;
   overflow: auto;
 }
 .canvas-wrap { width: min(100%, 980px); }
@@ -1164,8 +1142,8 @@ watch(title, () => {
 
 .zoombar {
   display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
-  background: rgba(18, 16, 23, 0.9); border: 1px solid var(--line);
-  border-radius: 999px; padding: 4px 6px;
+  background: var(--panel-solid); border: 1px solid var(--line);
+  border-radius: 8px; padding: 4px 6px;
 }
 
 /* 面板 */
@@ -1178,7 +1156,7 @@ watch(title, () => {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 3px;
-  background: rgba(242, 239, 232, 0.04);
+  background: var(--input-bg);
   border-radius: 10px;
   padding: 3px;
 }
@@ -1186,7 +1164,7 @@ watch(title, () => {
   height: 30px; border: none; background: none; border-radius: 8px;
   color: var(--muted); font-size: 12.5px; padding: 0 2px;
 }
-.tabs button.on { background: rgba(242, 239, 232, 0.1); color: var(--ink); }
+.tabs button.on { background: var(--chip-bg); color: var(--ink); }
 
 .field-label {
   display: flex; justify-content: space-between; font-size: 12px;
@@ -1217,7 +1195,7 @@ watch(title, () => {
 .swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
 .sw { aspect-ratio: 1; border-radius: 6px; border: 2px solid transparent; cursor: pointer; }
 .sw:hover { transform: scale(1.1); }
-.sw.on { border-color: #fff; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.15); }
+.sw.on { border-color: var(--ink); box-shadow: 0 0 0 2px var(--accent-soft); }
 
 input[type="range"] { width: 100%; accent-color: var(--accent); }
 
@@ -1231,18 +1209,17 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   margin-top: 8px;
   border: 1px dashed var(--line);
   border-radius: 8px;
-  background: rgba(242, 239, 232, 0.02);
+  background: var(--panel-soft);
   overflow: hidden;
 }
 .stroke-preview-dot {
   flex: none;
   box-sizing: border-box;
-  border: 1.5px solid rgba(242, 239, 232, 0.85);
+  border: 1.5px solid var(--ink-2);
   border-radius: 50%;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
 }
 .stroke-preview-dot.eraser { border-style: dashed; }
-.stroke-preview-text { font-size: 11px; color: var(--faint); }
 
 select {
   width: 100%; background: var(--glass); border: 1px solid var(--line);
@@ -1255,18 +1232,12 @@ select {
   height: 30px; border-radius: 8px; border: 1px solid var(--line);
   background: transparent; color: var(--muted); font-size: 12px;
 }
-.seg button.on { color: var(--ink); background: rgba(242, 239, 232, 0.08); border-color: var(--line-strong); }
+.seg button.on { color: var(--ink); background: var(--chip-bg); border-color: var(--line-strong); }
 
-.hint-box {
+.selected-info {
   font-size: 12px; color: var(--muted); line-height: 1.55;
-  background: rgba(242, 239, 232, 0.03); border: 1px solid var(--line);
-  border-radius: 8px; padding: 9px 11px;
-}
-
-.warn-box {
-  color: #e8d5a8;
-  border-color: rgba(216, 176, 106, 0.3);
-  background: rgba(216, 176, 106, 0.06);
+  background: var(--panel-soft); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 11px; margin-bottom: 8px;
 }
 
 .size-row {
@@ -1300,7 +1271,7 @@ select {
   height: 30px; border-radius: 8px; border: 1px solid var(--line);
   background: transparent; color: var(--muted); font-size: 12px;
 }
-.seg2 button.on { color: var(--ink); background: rgba(242, 239, 232, 0.08); border-color: var(--line-strong); }
+.seg2 button.on { color: var(--ink); background: var(--chip-bg); border-color: var(--line-strong); }
 
 .full { width: 100%; }
 
@@ -1314,11 +1285,11 @@ select {
   padding: 7px 9px;
   border-radius: 8px;
   border: 1px solid transparent;
-  background: rgba(242, 239, 232, 0.025);
+  background: var(--panel-soft);
   cursor: pointer;
   transition: 0.15s;
 }
-.layer-row:hover { background: rgba(242, 239, 232, 0.06); }
+.layer-row:hover { background: var(--hover-bg); }
 .layer-row.active {
   border-color: rgba(232, 115, 74, 0.45);
   background: rgba(232, 115, 74, 0.1);
@@ -1327,10 +1298,10 @@ select {
 .eye-btn {
   width: 22px; height: 22px; flex: none;
   border: none; background: none;
-  color: var(--accent); font-size: 12px; line-height: 1;
-  border-radius: 5px;
+  color: var(--accent); border-radius: 5px;
+  display: grid; place-items: center;
 }
-.eye-btn:hover { background: rgba(242, 239, 232, 0.08); }
+.eye-btn:hover { background: var(--chip-bg); }
 .eye-btn.off { color: var(--faint); }
 
 .layer-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -1342,8 +1313,9 @@ select {
   width: 20px; height: 20px;
   border: 1px solid var(--line);
   background: none; border-radius: 5px;
-  color: var(--muted); font-size: 10px; line-height: 1;
+  color: var(--muted);
   padding: 0;
+  display: grid; place-items: center;
 }
 .op-btn:hover:not(:disabled) { color: var(--ink); background: var(--glass); }
 .op-btn:disabled { opacity: 0.3; cursor: not-allowed; }
@@ -1355,6 +1327,9 @@ select {
   color: var(--muted);
   font-size: 11px;
   padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .mini-btn:hover { color: var(--ink); background: var(--glass); }
 
@@ -1388,15 +1363,18 @@ select {
   height: 44px;
   border-radius: 10px;
   border: 1px solid var(--line);
-  background: rgba(242, 239, 232, 0.03);
+  background: var(--panel-soft);
   color: var(--ink);
   font-size: 14px;
   text-align: left;
   padding: 0 14px;
   font-family: inherit;
+  display: flex;
+  align-items: center;
+  gap: 9px;
 }
 .menu-item:active { background: var(--glass); }
-.menu-item.danger { color: #ffb4a6; border-color: rgba(224, 92, 92, 0.3); }
+.menu-item.danger { color: var(--danger-fg); border-color: rgba(224, 92, 92, 0.3); }
 
 @media (max-width: 700px) {
   .studio-bar { padding: 0 10px; gap: 8px; }
@@ -1429,7 +1407,7 @@ select {
     position: fixed;
     inset: 0;
     z-index: 90;
-    background: rgba(6, 5, 9, 0.6);
+    background: var(--mask);
     backdrop-filter: blur(4px);
   }
 
@@ -1448,7 +1426,7 @@ select {
     transform: translateY(100%);
     transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
     overflow-y: auto;
-    box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 -16px 48px var(--shadow);
     display: flex;
   }
 
@@ -1477,7 +1455,8 @@ select {
     border: 1px solid var(--line);
     background: none;
     color: var(--muted);
-    font-size: 13px;
+    display: grid;
+    place-items: center;
   }
   .panel-close:active { background: var(--glass); }
 

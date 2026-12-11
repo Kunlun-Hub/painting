@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { api, HttpError } from '@/api/client';
 import { setUser, authState, refreshMe } from '@/state/auth';
 import { toast } from '@/ui/toast';
+import AuthShell from '@/components/AuthShell.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -57,71 +58,37 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div class="wrap view">
-    <div class="panel">
-      <h1>登录</h1>
-      <p class="muted">登录后可进入创作台；作品墙仅对审核通过的账号开放。</p>
-
-      <div class="field">
-        <label>邮箱</label>
-        <input v-model="email" type="email" placeholder="you@example.com" autocomplete="username" />
-      </div>
-      <div class="field">
-        <label>密码</label>
-        <input v-model="password" type="password" placeholder="密码" autocomplete="current-password" @keyup.enter="submit" />
-      </div>
-      <label class="remember">
-        <input v-model="remember" type="checkbox" />
-        记住我（30 天）
-      </label>
-
-      <p v-if="error" class="error">{{ error }}</p>
-
-      <button class="btn btn-primary full" :disabled="busy" @click="submit">
-        {{ busy ? '登录中…' : '登录' }}
-      </button>
-
-      <p v-if="authState.user" class="muted small">
-        当前已登录：{{ authState.user.nickname }}（{{ authState.user.status }}）
-      </p>
-
-      <div class="switch">
-        还没有账号？<RouterLink to="/register">申请注册</RouterLink>
-      </div>
+  <AuthShell title="登录" subtitle="使用注册邮箱登录，继续你的创作。">
+    <div class="field">
+      <label>邮箱</label>
+      <input v-model="email" type="email" placeholder="you@example.com" autocomplete="username" />
     </div>
-  </div>
+    <div class="field">
+      <label>密码</label>
+      <input v-model="password" type="password" placeholder="密码" autocomplete="current-password" @keyup.enter="submit" />
+    </div>
+    <label class="remember">
+      <input v-model="remember" type="checkbox" />
+      记住我（30 天）
+    </label>
+
+    <p v-if="error" class="alert error">{{ error }}</p>
+
+    <button class="btn btn-primary full" :disabled="busy" @click="submit">
+      {{ busy ? '登录中…' : '登录' }}
+    </button>
+
+    <p v-if="authState.user" class="current muted">
+      当前已登录：{{ authState.user.nickname }}（{{ authState.user.status }}）
+    </p>
+
+    <div class="auth-switch">
+      还没有账号？<RouterLink to="/register">申请注册</RouterLink>
+    </div>
+  </AuthShell>
 </template>
 
 <style scoped>
-.view {
-  padding: 64px 0;
-}
-
-.panel {
-  max-width: 420px;
-  margin: 0 auto;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: rgba(255, 255, 255, 0.025);
-  padding: 32px;
-}
-
-h1 {
-  font-size: 26px;
-  margin-bottom: 8px;
-}
-
-.muted {
-  color: var(--muted);
-  font-size: 13px;
-  margin-bottom: 20px;
-}
-
-.small {
-  font-size: 12px;
-  margin-top: 14px;
-}
-
 .remember {
   display: flex;
   align-items: center;
@@ -131,25 +98,6 @@ h1 {
   margin-bottom: 16px;
   cursor: pointer;
 }
-
-.error {
-  font-size: 13px;
-  color: #ff9b8a;
-  background: rgba(232, 115, 74, 0.1);
-  border: 1px solid rgba(232, 115, 74, 0.3);
-  border-radius: 10px;
-  padding: 9px 12px;
-  margin-bottom: 14px;
-}
-
-.full {
-  width: 100%;
-}
-
-.switch {
-  text-align: center;
-  font-size: 13px;
-  color: var(--muted);
-  margin-top: 16px;
-}
+.remember input { accent-color: var(--accent); }
+.current { font-size: 12px; margin-top: 14px; }
 </style>

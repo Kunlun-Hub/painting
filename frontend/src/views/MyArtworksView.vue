@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { api, HttpError } from '@/api/client';
 import { toast } from '@/ui/toast';
+import AppIcon from '@/components/AppIcon.vue';
 
 interface MineItem {
   id: number;
@@ -64,7 +65,7 @@ async function toggleZoo(item: MineItem): Promise<void> {
 async function unpublish(item: MineItem): Promise<void> {
   try {
     await api.unpublishArtwork(item.id);
-    toast('已下架，可在下方「已下架」里恢复');
+    toast('已下架');
     await load();
   } catch (err) {
     toast(err instanceof HttpError ? err.message : '下架失败');
@@ -131,14 +132,24 @@ onMounted(load);
 
 <template>
   <div class="wrap view">
-    <div class="head">
-      <h1>我的作品</h1>
-      <button class="btn btn-primary" @click="router.push('/studio')">再画一幅</button>
-    </div>
+    <header class="page-head">
+      <div>
+        <span class="eyebrow">创作档案</span>
+        <h1>我的作品</h1>
+        <p v-if="!loading && !error" class="sub">共 {{ items.length }} 件</p>
+      </div>
+      <div class="side">
+        <button class="btn btn-primary" @click="router.push('/studio')">再画一幅</button>
+      </div>
+    </header>
 
     <p v-if="error" class="alert error">{{ error }}</p>
-    <p v-else-if="loading" class="alert">加载中…</p>
-    <p v-else-if="items.length === 0" class="alert">还没有作品，去创作台画一张吧。</p>
+    <p v-else-if="loading" class="alert notice">加载中…</p>
+    <div v-else-if="items.length === 0" class="empty">
+      <AppIcon name="pen" :size="26" class="big" />
+      <div>还没有作品</div>
+      <button class="btn btn-primary btn-sm" @click="router.push('/studio')">去创作</button>
+    </div>
 
     <div v-else class="list">
       <article v-for="item in items" :key="item.id" class="item">
@@ -170,7 +181,7 @@ onMounted(load);
               :title="item.in_zoo ? '点击退出抽象动物园' : '点击加入抽象动物园'"
               @click="toggleZoo(item)"
             >
-              🦑 动物园 {{ item.in_zoo ? '开' : '关' }}
+              动物园 · {{ item.in_zoo ? '已加入' : '未加入' }}
             </button>
           </div>
         </div>
@@ -211,7 +222,7 @@ onMounted(load);
 
         <div class="danger-notice">
           <strong>此操作不可恢复</strong>
-          <span>作品记录与图片文件将被永久删除，无法通过「撤销」或「重新上架」找回。</span>
+          <span>作品记录与图片文件将被永久删除。</span>
         </div>
 
         <div class="field">
@@ -242,30 +253,7 @@ onMounted(load);
 
 <style scoped>
 .view {
-  padding: 28px 0 60px;
-}
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 22px;
-}
-h1 {
-  font-size: 24px;
-  font-weight: 800;
-}
-.alert {
-  color: var(--muted);
-  font-size: 14px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
-  padding: 24px;
-  text-align: center;
-}
-.alert.error {
-  color: #ff9b8a;
-  border-color: rgba(232, 115, 74, 0.35);
+  padding-bottom: 60px;
 }
 .list {
   display: flex;
@@ -277,16 +265,16 @@ h1 {
   align-items: center;
   gap: 16px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
   padding: 12px 16px;
-  background: rgba(255, 255, 255, 0.022);
+  background: var(--panel-soft);
 }
 .thumb {
   width: 96px;
   height: 60px;
   border-radius: 8px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--chip-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -342,12 +330,12 @@ h1 {
 }
 .zoo-tag:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink-2); }
 .zoo-tag.on {
-  color: #a8e9c6;
+  color: var(--ok-fg);
   border-color: rgba(77, 201, 138, 0.35);
   background: rgba(77, 201, 138, 0.08);
 }
 .zoo-tag.blocked {
-  color: #ffb4a6;
+  color: var(--danger-fg);
   border-color: rgba(224, 92, 92, 0.3);
   background: rgba(224, 92, 92, 0.08);
   cursor: default;
@@ -369,17 +357,17 @@ h1 {
   border: 1px solid rgba(224, 92, 92, 0.35);
   background: rgba(224, 92, 92, 0.08);
   font-size: 12.5px;
-  color: #ffb4a6;
+  color: var(--danger-fg);
   line-height: 1.6;
 }
 
 .danger-notice strong {
   font-size: 13px;
-  color: #ff8f7f;
+  color: var(--danger-strong);
 }
 
 .danger-card code {
-  background: rgba(242, 239, 232, 0.08);
+  background: var(--chip-bg);
   padding: 1px 6px;
   border-radius: 4px;
   color: var(--ink);

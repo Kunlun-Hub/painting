@@ -56,7 +56,10 @@ watch(
 <template>
   <div class="wrap admin-layout">
     <aside class="admin-side">
-      <div class="side-title">管理后台</div>
+      <div class="side-brand">
+        <span class="side-mark" aria-hidden="true"></span>
+        <div class="side-word"><b>AND888</b><small>ADMIN</small></div>
+      </div>
       <RouterLink v-for="link in links" :key="link.to" :to="link.to" class="side-link">
         {{ link.label }}
         <span
@@ -97,14 +100,40 @@ watch(
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 16px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--panel-soft);
 }
 
-.side-title {
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 10px 12px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.side-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex: none;
+  background: linear-gradient(135deg, var(--accent), #c94f2b 60%, var(--accent2));
+}
+
+.side-word b {
+  display: block;
   font-size: 13px;
-  color: var(--muted);
-  letter-spacing: 0.14em;
-  margin-bottom: 8px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+.side-word small {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: var(--faint);
+  margin-top: 1px;
 }
 
 .side-link {
@@ -113,18 +142,18 @@ watch(
   gap: 8px;
   color: var(--muted);
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
   font-size: 14px;
   transition: 0.2s;
 }
 
 .side-link:hover {
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--hover-bg);
 }
 
-.side-link.router-link-exact-active,
-.side-link.router-link-active {
+.side-link.router-link-exact-active {
   color: var(--ink);
   background: rgba(232, 115, 74, 0.14);
   border: 1px solid rgba(232, 115, 74, 0.3);

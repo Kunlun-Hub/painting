@@ -28,11 +28,15 @@ onMounted(load);
 
 <template>
   <div>
-    <div class="toolbar">
-      <h2 class="title">概览</h2>
-      <span class="spacer"></span>
-      <button class="btn btn-sm" @click="load">刷新</button>
-    </div>
+    <header class="page-head admin-head">
+      <div>
+        <span class="eyebrow">管理后台</span>
+        <h1>概览</h1>
+      </div>
+      <div class="side">
+        <button class="btn btn-sm" @click="load">刷新</button>
+      </div>
+    </header>
 
     <div v-if="error" class="alert error">{{ error }}</div>
 
@@ -85,23 +89,11 @@ onMounted(load);
 </template>
 
 <style scoped>
-.title {
-  font-size: 20px;
-  font-weight: 800;
-}
 .sub-title {
-  font-size: 15px;
-  margin-bottom: 12px;
-}
-code {
-  background: rgba(255, 255, 255, 0.06);
-  padding: 1px 6px;
-  border-radius: 5px;
   font-size: 12px;
-}
-.empty {
-  text-align: center;
+  font-weight: 600;
+  letter-spacing: 0.08em;
   color: var(--muted);
-  padding: 26px;
+  margin-bottom: 12px;
 }
 </style>
