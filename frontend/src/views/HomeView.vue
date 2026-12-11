@@ -149,6 +149,10 @@ function openArtwork(id: number): void {
   letter-spacing: -0.02em;
   line-height: 1.15;
   margin-top: 8px;
+  background: linear-gradient(110deg, var(--gold), var(--accent) 48%, var(--accent2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 .stat-mini { display: flex; gap: 18px; color: var(--muted); font-size: 12.5px; margin-top: 6px; }
 .stat-mini b { color: var(--ink); font-weight: 700; font-size: 15px; margin-right: 3px; }

@@ -39,7 +39,7 @@ async function submit(): Promise<void> {
     </div>
 
     <p v-if="error" class="alert error">{{ error }}</p>
-    <p v-if="sent" class="alert ok">验证码已发送，请查收邮箱。</p>
+    <p v-if="sent" class="alert ok">如果该邮箱已注册，验证码已发送。</p>
 
     <button class="btn btn-primary full" :disabled="busy" @click="submit">
       {{ busy ? '发送中…' : '发送验证码' }}
