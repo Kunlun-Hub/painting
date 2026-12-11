@@ -139,6 +139,7 @@ onMounted(load);
         <p v-if="!loading && !error" class="sub">共 {{ items.length }} 件</p>
       </div>
       <div class="side">
+        <button class="btn" @click="router.push('/hall/mine')">3D 展厅</button>
         <button class="btn btn-primary" @click="router.push('/studio')">再画一幅</button>
       </div>
     </header>

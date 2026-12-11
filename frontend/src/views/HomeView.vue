@@ -79,6 +79,7 @@ function openArtwork(id: number): void {
         </p>
       </div>
       <div class="side">
+        <button v-if="isActive" class="btn" @click="router.push('/hall')">3D 展厅</button>
         <button v-if="isActive" class="btn btn-primary" @click="router.push('/studio')">开始创作</button>
         <button v-else class="btn btn-primary" @click="openAuth('register')">申请注册</button>
       </div>
