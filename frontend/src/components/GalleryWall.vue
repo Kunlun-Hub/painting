@@ -28,10 +28,7 @@ withDefaults(
 
 defineEmits<{ open: [id: number] }>();
 
-const RATIOS = ['ratio-45', 'ratio-32', 'ratio-square', 'ratio-34', 'ratio-32', 'ratio-45'];
-function ratioFor(index: number): string {
-  return RATIOS[index % RATIOS.length];
-}
+const RATIO_CLASS = 'ratio-45';
 
 /** 铭牌上的入藏日期：2026.03.12 */
 function fmtDate(ts: number): string {
@@ -108,11 +105,13 @@ function fmtDate(ts: number): string {
             </svg>
             <i class="nail"></i>
           </span>
-          <span class="frame" :class="ratioFor(index)">
+          <span class="frame" :class="RATIO_CLASS">
             <img
               :src="`/api/artworks/${item.id}/image?thumb=1`"
               :alt="item.title"
-              loading="lazy"
+              :loading="index < 8 ? 'eager' : 'lazy'"
+              :fetchpriority="index < 4 ? 'high' : 'auto'"
+              decoding="async"
             />
           </span>
         </a>
@@ -178,20 +177,19 @@ function fmtDate(ts: number): string {
 
 .wall > * { position: relative; z-index: 1; }
 
-/* ---------- 挂画布局 ---------- */
-.hang-grid { column-count: 4; column-gap: clamp(16px, 2vw, 30px); }
-
-/* 蒙着 / 加载中：整齐的等大画框，像一排盖着布的藏品 */
-.hang-grid.tidy {
+/* ---------- 挂画布局：统一网格，每幅画框同宽同高 ---------- */
+.hang-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: clamp(20px, 2.4vw, 34px) clamp(16px, 2vw, 30px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(26px, 3vw, 44px) clamp(16px, 2vw, 30px);
+  align-items: start;
 }
+
+/* 蒙着 / 加载中：骨架与真作使用同一套网格 */
 .hang-grid.tidy .piece { margin: 0; }
 
 .piece {
-  break-inside: avoid;
-  margin: 0 0 clamp(26px, 3vw, 44px);
+  margin: 0;
   animation: piece-in 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
@@ -529,15 +527,13 @@ html[data-theme='light'] .empty-frame {
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1080px) and (min-width: 761px) {
-  .hang-grid { column-count: 3; }
-  .hang-grid.tidy { grid-template-columns: repeat(3, 1fr); }
+  .hang-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 760px) {
   .wall { padding: 22px 14px 28px; }
-  .hang-grid { column-count: 2; column-gap: 12px; }
-  .hang-grid.tidy { grid-template-columns: repeat(2, 1fr); gap: 20px 12px; }
-  .piece { margin-bottom: 22px; }
+  .hang-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 12px; }
+  .piece { margin-bottom: 0; }
   .plate { padding: 7px 9px 8px; }
   .plate-title { font-size: 12.5px; }
   .plate-row { font-size: 10px; gap: 4px; }
