@@ -6,10 +6,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { getDb } from '../db.js';
 import { UPLOADS_DIR, IMAGE_MAX_BYTES, CANVAS_JSON_MAX_BYTES } from '../config.js';
-import { ApiError, Errors } from '../lib/errors.js';
+import { Errors } from '../lib/errors.js';
 import { writeAudit } from '../lib/audit.js';
 import { assertCsrf } from '../lib/csrf.js';
 import { requireActive, requireUser } from '../lib/session.js';
+import { sendCachedFile } from '../lib/sendFile.js';
 import { now } from '../lib/time.js';
 import {
   DAILY_VOTE_LIMIT,
@@ -18,8 +19,7 @@ import {
   todayKey,
 } from '../lib/votes.js';
 
-const ARTWORK_STATUSES = ['draft', 'published', 'removed'] as const;
-type ArtworkStatus = (typeof ARTWORK_STATUSES)[number];
+type ArtworkStatus = 'draft' | 'published' | 'removed';
 
 interface ArtworkRow {
   id: number;
@@ -274,27 +274,49 @@ function ipOf(request: FastifyRequest): string {
 }
 
 /** 落盘：随机 uuid 文件名，绝不沿用原始文件名 */
+/** 由原图路径推导详情页展示图路径；旧作品可能没有，读取时回退到 PNG */
+function fullPathFor(imagePath: string | null): string | null {
+  return imagePath ? imagePath.replace(/\.png$/, '-full.webp') : null;
+}
+
 /**
  * 落盘：随机 uuid 文件名，绝不沿用原始文件名。
- * 同时生成三份：
- *   {uuid}.png         原图（带背景，作品墙用）
+ * 同时生成四份：
+ *   {uuid}.png         原图（无损存档）
+ *   {uuid}-full.webp   详情页展示图（约 1600px，体积远小于 PNG）
  *   {uuid}-thumb.webp  缩略图（作品墙用）
  *   {uuid}-zoo.webp    透明底小图（动物园用，由调用方额外提供）
  */
 async function persistImage(
   png: Buffer,
   zooPng?: Buffer | null,
-): Promise<{ imagePath: string; thumbPath: string; zooImagePath: string | null }> {
+): Promise<{
+  imagePath: string;
+  thumbPath: string;
+  fullPath: string;
+  zooImagePath: string | null;
+}> {
   const dir = path.join(UPLOADS_DIR, 'artworks');
   fs.mkdirSync(dir, { recursive: true });
 
   const id = crypto.randomUUID();
   const imagePath = path.join(dir, `${id}.png`);
   const thumbPath = path.join(dir, `${id}-thumb.webp`);
+  const fullPath = path.join(dir, `${id}-full.webp`);
   const zooImagePath = path.join(dir, `${id}-zoo.webp`);
 
-  await fs.promises.writeFile(imagePath, png);
-  await sharp(png).resize({ width: 400, withoutEnlargement: true }).webp({ quality: 82 }).toFile(thumbPath);
+  await Promise.all([
+    fs.promises.writeFile(imagePath, png),
+    sharp(png).resize({ width: 400, withoutEnlargement: true }).webp({ quality: 82 }).toFile(thumbPath),
+    // 详情图只是加速展示，失败不应阻塞作品保存（读取时会回退到原 PNG）
+    sharp(png)
+      .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 88 })
+      .toFile(fullPath)
+      .catch((error) => {
+        console.warn('[artworks] 详情展示图生成失败', error);
+      }),
+  ]);
 
   let savedZooPath: string | null = null;
   if (zooPng && zooPng.length > 0) {
@@ -312,7 +334,7 @@ async function persistImage(
     }
   }
 
-  return { imagePath, thumbPath, zooImagePath: savedZooPath };
+  return { imagePath, thumbPath, fullPath, zooImagePath: savedZooPath };
 }
 
 /** 解码并校验动物园透明图（PNG 魔数即可，尺寸交给 sharp 处理） */
@@ -410,8 +432,16 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
       zooImagePath = saved.zooImagePath;
 
       // 清理旧文件，避免磁盘无限增长（失败不影响主流程）
-      for (const old of [existing.image_path, existing.thumb_path, existing.zoo_image_path]) {
-        if (!old || old === imagePath || old === thumbPath || old === zooImagePath) continue;
+      const oldFiles = [
+        existing.image_path,
+        existing.thumb_path,
+        fullPathFor(existing.image_path),
+        existing.zoo_image_path,
+      ];
+      for (const old of oldFiles) {
+        if (!old || old === imagePath || old === thumbPath || old === saved.fullPath || old === zooImagePath) {
+          continue;
+        }
         try {
           if (fs.existsSync(old)) fs.unlinkSync(old);
         } catch {
@@ -561,7 +591,12 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
     })();
 
     // 删除磁盘文件（失败不影响记录已删的事实，仅记日志）
-    for (const file of [existing.image_path, existing.thumb_path]) {
+    for (const file of [
+      existing.image_path,
+      existing.thumb_path,
+      fullPathFor(existing.image_path),
+      existing.zoo_image_path,
+    ]) {
       if (!file) continue;
       try {
         if (fs.existsSync(file)) fs.unlinkSync(file);
@@ -765,13 +800,21 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
       throw Errors.notFound('作品不存在');
     }
 
-    const file = wantThumb ? row.thumb_path : row.image_path;
+    // 缩略图与详情图都是 WebP；详情页优先用 -full.webp，历史作品没有时回退到原 PNG。
+    const fullFile = fullPathFor(row.image_path);
+    const hasFull = Boolean(fullFile && fs.existsSync(fullFile));
+    const file = wantThumb
+      ? row.thumb_path
+      : hasFull
+        ? fullFile
+        : row.image_path;
     if (!file || !fs.existsSync(file)) throw Errors.notFound('图片不存在');
 
-    // 私有缓存：禁止中间代理缓存，浏览器也不落盘
-    reply.header('Cache-Control', 'private, no-store');
-    reply.header('Content-Type', wantThumb ? 'image/webp' : 'image/png');
-    return reply.send(fs.createReadStream(file));
+    // 文件名不可变，私有长缓存；private 已能阻止中间代理缓存
+    return sendCachedFile(request, reply, file, {
+      contentType: wantThumb || hasFull ? 'image/webp' : 'image/png',
+      cacheControl: 'private, max-age=86400, immutable',
+    });
   });
 }
 

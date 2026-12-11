@@ -1,10 +1,11 @@
 // Fastify 应用装配：插件注册、错误兜底、健康检查、业务路由
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
-import { APP_VERSION, BODY_LIMIT, IS_PROD } from './config.js';
+import { APP_VERSION, BODY_LIMIT, IS_PROD, TRUST_PROXY } from './config.js';
 import { getDb } from './db.js';
 import { ApiError } from './lib/errors.js';
 import { createMailer } from './lib/mailer.js';
+import { purgeOldRateLimits } from './lib/rateLimit.js';
 import { purgeExpiredSessions } from './lib/session.js';
 import { issueCsrf, CSRF_COOKIE } from './lib/csrf.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -43,7 +44,7 @@ export async function buildServer(): Promise<FastifyInstance> {
       },
     },
     bodyLimit: BODY_LIMIT,
-    trustProxy: true,
+    trustProxy: TRUST_PROXY,
   });
 
   // 注册 cookie 插件（session 与 csrf 都依赖）
@@ -120,8 +121,20 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerBlessingRoutes(app);
   await registerFollowerRoutes(app);
 
-  // 启动时清一次过期会话
+  // 启动时清一次过期数据，之后每 6 小时再清一次
   purgeExpiredSessions();
+  purgeOldRateLimits();
+
+  const maintenance = setInterval(() => {
+    try {
+      purgeExpiredSessions();
+      purgeOldRateLimits();
+    } catch (error) {
+      app.log.warn({ err: error }, '定期清理过期数据失败');
+    }
+  }, 6 * 60 * 60 * 1000);
+  maintenance.unref();
+  app.addHook('onClose', async () => clearInterval(maintenance));
 
   return app;
 }

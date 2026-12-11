@@ -142,6 +142,12 @@ img { display: block; max-width: 100%; }
 
 ::selection { background: rgba(232, 115, 74, 0.32); }
 
+/* 尊重系统「减少动态效果」设置 */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  body { transition: none; }
+}
+
 /* ---------- 层级元素 ---------- */
 .eyebrow {
   display: block;

@@ -14,7 +14,11 @@
     "start": "node dist/index.js",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
-    "test:db": "node scripts/check-schema.mjs"
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test:watch": "tsx --test --watch \"src/**/*.test.ts\"",
+    "test:db": "node scripts/check-schema.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write \"src/**/*.ts\""
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
@@ -23,14 +27,18 @@
     "better-sqlite3": "^12.0.0",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.0",
-    "nodemailer": "^6.9.16",
-    "sharp": "^0.33.5"
+    "nodemailer": "^10.6.6",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.10.2",
     "@types/nodemailer": "^6.4.17",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
     "tsx": "^4.19.2",
-    "typescript": "~5.6.3"
+    "typescript": "~5.6.3",
+    "typescript-eslint": "^8.75.0"
   }
 }

@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import { UPLOADS_DIR } from '../config.js';
 import { Errors } from '../lib/errors.js';
 import { assertCsrf } from '../lib/csrf.js';
+import { sendCachedFile } from '../lib/sendFile.js';
 import { requireActive } from '../lib/session.js';
 import { now } from '../lib/time.js';
 
@@ -59,13 +60,14 @@ export async function registerAssetRoutes(app: FastifyInstance): Promise<void> {
     const kind = detectKind(buffer);
     if (!kind) throw Errors.badRequest('只接受 PNG / JPEG / GIF / WebP', 'INVALID_IMAGE');
 
-    // 用 sharp 重新编码：既统一格式，也顺带校验真实图像头
+    // 用 sharp 重新编码：既统一格式，也顺带校验真实图像头。
+    // 用 WebP 而不是 PNG：照片类素材体积能小一个数量级，同时保留透明通道。
     let output: Buffer;
     try {
       output = await sharp(buffer)
         .rotate() // 依 EXIF 自动转正
         .resize({ width: ASSET_MAX_EDGE, height: ASSET_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
-        .png({ compressionLevel: 9 })
+        .webp({ quality: 90, alphaQuality: 95 })
         .toBuffer();
     } catch {
       throw Errors.badRequest('图片无法解析', 'INVALID_IMAGE');
@@ -75,7 +77,7 @@ export async function registerAssetRoutes(app: FastifyInstance): Promise<void> {
     fs.mkdirSync(dir, { recursive: true });
 
     const id = crypto.randomUUID();
-    const file = path.join(dir, `${id}.png`);
+    const file = path.join(dir, `${id}.webp`);
     await fs.promises.writeFile(file, output);
 
     const meta = await sharp(output).metadata();
@@ -102,11 +104,16 @@ export async function registerAssetRoutes(app: FastifyInstance): Promise<void> {
     // 只接受 uuid，杜绝路径穿越
     if (!/^[0-9a-f-]{36}$/i.test(raw)) throw Errors.notFound('素材不存在');
 
-    const file = path.join(UPLOADS_DIR, 'assets', `${raw}.png`);
+    // 新素材是 WebP；兼容切换前已落盘的 PNG
+    const base = path.join(UPLOADS_DIR, 'assets', raw);
+    const webpFile = `${base}.webp`;
+    const pngFile = `${base}.png`;
+    const file = fs.existsSync(webpFile) ? webpFile : pngFile;
     if (!fs.existsSync(file)) throw Errors.notFound('素材不存在');
 
-    reply.header('Cache-Control', 'private, max-age=86400');
-    reply.header('Content-Type', 'image/png');
-    return reply.send(fs.createReadStream(file));
+    return sendCachedFile(request, reply, file, {
+      contentType: file.endsWith('.webp') ? 'image/webp' : 'image/png',
+      cacheControl: 'private, max-age=86400, immutable',
+    });
   });
 }

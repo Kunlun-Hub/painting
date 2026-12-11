@@ -27,17 +27,19 @@ async function load(reset = true): Promise<void> {
     loading.value = false;
     return;
   }
+  // 页码只在请求成功后推进：失败重试不会跳过一页
+  const nextPage = reset ? 1 : page.value + 1;
   if (reset) {
-    page.value = 1;
     loading.value = true;
   } else {
     loadingMore.value = true;
   }
   error.value = '';
   try {
-    const res = await api.gallery({ page: page.value, size: 24, sort: sort.value });
+    const res = await api.gallery({ page: nextPage, size: 24, sort: sort.value });
     items.value = reset ? res.items : [...items.value, ...res.items];
     total.value = res.total;
+    page.value = nextPage;
   } catch (err) {
     error.value = err instanceof HttpError ? err.message : '加载失败';
   } finally {
@@ -131,7 +133,7 @@ function openArtwork(id: number): void {
       </GalleryWall>
 
       <div v-if="isActive && items.length < total" class="load-wrap">
-        <button class="btn" :disabled="loadingMore" @click="page += 1; load(false)">
+        <button class="btn" :disabled="loadingMore" @click="load(false)">
           {{ loadingMore ? '正在取藏…' : '查看更多藏品' }}
         </button>
       </div>

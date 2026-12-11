@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { api, HttpError, type CommentItem, type VoteState } from '@/api/client';
 import { authState } from '@/state/auth';
 import { openAuth } from '@/ui/authModal';
+import { confirmAction } from '@/ui/confirm';
 import { toast } from '@/ui/toast';
 import AppIcon from '@/components/AppIcon.vue';
 
@@ -82,7 +83,11 @@ async function submitComment(): Promise<void> {
 }
 
 async function removeComment(item: CommentItem): Promise<void> {
-  if (!window.confirm('删除这条评论？')) return;
+  const ok = await confirmAction('删除这条评论？', {
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api.deleteComment(item.id);
     comments.value = comments.value.filter((c) => c.id !== item.id);

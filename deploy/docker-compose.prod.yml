@@ -1,7 +1,7 @@
 # 生产 compose 覆盖文件
 # 用法：docker compose -f docker-compose.yml -f deploy/docker-compose.prod.yml up -d
-# 说明：compose 的 ports/volumes 是"追加合并"，所以这里只补 80/443，
-#       基础文件里的 8080:8080 会保留，用作 IP 直连调试入口。
+# 说明：compose 的 ports/volumes 是"追加合并"，所以这里只补 80/443。
+#       基础文件里的调试端口只绑在 127.0.0.1:8080，不会对外暴露明文 HTTP。
 services:
   api:
     volumes:

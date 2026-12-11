@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { api, HttpError, type AdminArtworkItem } from '@/api/client';
+import { confirmAction } from '@/ui/confirm';
 import { toast } from '@/ui/toast';
 
 const items = ref<AdminArtworkItem[]>([]);
@@ -89,7 +90,11 @@ async function restore(item: AdminArtworkItem): Promise<void> {
 
 /** 踢出抽象动物园：作品墙不受影响 */
 async function kickZoo(item: AdminArtworkItem): Promise<void> {
-  if (!window.confirm(`把「${item.title}」移出抽象动物园？\n\n作品本身仍会在作品墙正常展示。`)) return;
+  const ok = await confirmAction(`把「${item.title}」移出抽象动物园？\n\n作品本身仍会在作品墙正常展示。`, {
+    confirmText: '移出动物园',
+    danger: true,
+  });
+  if (!ok) return;
   busyId.value = item.id;
   try {
     await api.adminKickZoo(item.id);
