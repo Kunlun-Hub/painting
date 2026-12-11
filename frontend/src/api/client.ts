@@ -151,6 +151,60 @@ export interface FollowerQuota {
   daily_limit: number;
 }
 
+export interface HallInviteResult {
+  ok: true;
+  token: string;
+  expires_at: number;
+  /** 前端路由路径，token 放在 hash 里 */
+  path: string;
+}
+
+export interface HallInviteView {
+  ok: true;
+  owner: { id: number; nickname: string };
+  expires_at: number;
+  artworks: Array<{ id: number; title: string; status: 'draft' | 'published' | 'removed' }>;
+}
+
+export interface HallGameStats {
+  game: 'graffiti' | 'lts';
+  plays: number;
+  wins: number;
+  win_rate: number;
+  xp: number;
+  level: number;
+  level_ups: number;
+  best_rank: number | null;
+}
+
+export interface HallLeaderboardEntry {
+  rank: number;
+  nickname: string;
+  plays: number;
+  wins: number;
+  win_rate: number;
+  level: number;
+}
+
+export interface HallGameRoomPlayer {
+  user_id: number;
+  nickname: string;
+  color: string;
+  connected: boolean;
+}
+
+export interface HallGameRoom {
+  id: string;
+  game: 'graffiti' | 'lts';
+  host_id: number;
+  host_nickname: string;
+  max_players: number;
+  duration: number;
+  layers: number;
+  phase: 'waiting' | 'countdown' | 'playing' | 'results';
+  players: HallGameRoomPlayer[];
+}
+
 /** 设置跟班接口返回 */
 export interface FollowerResult extends FollowerQuota {
   artwork_id: number;
@@ -495,6 +549,53 @@ export const api = {
         updated_at: number;
       }>;
     }>('/api/artworks/mine'),
+
+  /** 生成私密展厅邀请链接 */
+  createHallInvite: () =>
+    request<HallInviteResult>('/api/hall/invites', {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  /** 解析邀请，拿到房主展厅作品（token 走请求体，不进 URL） */
+  resolveHallInvite: (token: string) =>
+    request<HallInviteView>('/api/hall/invites/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
+  /** 我的小游戏战绩 + 排行榜 */
+  hallStats: () =>
+    request<{
+      ok: true;
+      games: Record<'graffiti' | 'lts', HallGameStats>;
+      leaderboards: Record<'graffiti' | 'lts', HallLeaderboardEntry[]>;
+    }>('/api/hall/stats'),
+
+  createGameRoom: (input: {
+    game: 'graffiti' | 'lts';
+    max_players?: number;
+    duration?: number;
+    layers?: number;
+  }) =>
+    request<{ ok: true; room: HallGameRoom }>('/api/hall/game/rooms', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  listGameRooms: (game: 'graffiti' | 'lts') =>
+    request<{ ok: true; rooms: HallGameRoom[] }>(`/api/hall/game/rooms?game=${game}`),
+
+  joinGameRoom: (id: string) =>
+    request<{ ok: true; room: HallGameRoom }>(
+      `/api/hall/game/rooms/${encodeURIComponent(id)}/join`,
+      { method: 'POST', body: '{}' },
+    ),
+
+  gameRoom: (id: string) =>
+    request<{ ok: true; room: HallGameRoom }>(
+      `/api/hall/game/rooms/${encodeURIComponent(id)}`,
+    ),
 
   admin: {
     users: (input: { status?: string; q?: string; page?: number; size?: number } = {}) => {

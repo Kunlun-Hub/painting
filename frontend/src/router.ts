@@ -13,6 +13,32 @@ export const router = createRouter({
       meta: { requiresAuth: true, fullscreen: true },
     },
     {
+      path: '/hall',
+      name: 'hall',
+      component: () => import('@/views/HallView.vue'),
+      meta: { requiresAuth: true, fullscreen: true },
+    },
+    {
+      path: '/hall/mine',
+      name: 'hall-mine',
+      component: () => import('@/views/HallView.vue'),
+      meta: { requiresAuth: true, fullscreen: true },
+    },
+    {
+      // 邀请链接：/hall/visit#<token>，token 放 hash 里不会发给服务端
+      path: '/hall/visit',
+      name: 'hall-visit',
+      component: () => import('@/views/HallView.vue'),
+      meta: { requiresAuth: true, fullscreen: true },
+    },
+    {
+      // 小游戏房间：进入页面时自动加入等待中的房间
+      path: '/hall/game/:roomId',
+      name: 'hall-game',
+      component: () => import('@/views/GameView.vue'),
+      meta: { requiresAuth: true, fullscreen: true },
+    },
+    {
       path: '/login',
       name: 'login',
       component: () => import('@/views/LoginView.vue'),
@@ -101,7 +127,8 @@ export const router = createRouter({
   ],
   scrollBehavior(to, _from, savedPosition) {
     if (savedPosition) return savedPosition;
-    if (to.hash) return { el: to.hash, behavior: 'smooth' };
+    // 邀请链接的 hash 是 token，不是页面锚点
+    if (to.hash && to.name !== 'hall-visit') return { el: to.hash, behavior: 'smooth' };
     return { top: 0 };
   },
 });

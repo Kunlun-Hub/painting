@@ -64,8 +64,9 @@ export function issueCsrf(reply: FastifyReply): string {
 /**
  * 校验来源：Origin 优先，其次 Referer。
  * 只比对 origin（scheme+host+port），不比对完整路径。
+ * 导出给 WebSocket 握手复用（Cookie 会自动随跨站 WS 发送，必须校验来源）。
  */
-function originAllowed(request: FastifyRequest): boolean {
+export function isRequestOriginAllowed(request: FastifyRequest): boolean {
   const origin = request.headers.origin;
   if (typeof origin === 'string' && origin !== 'null') {
     return ALLOWED_ORIGINS.includes(origin);
@@ -89,7 +90,7 @@ export function assertCsrf(request: FastifyRequest): void {
   if (SAFE_METHODS.has(request.method)) return;
 
   // 1) Origin/Referer 白名单
-  if (!originAllowed(request)) {
+  if (!isRequestOriginAllowed(request)) {
     throw new ApiError(403, 'CSRF_FAILED', '请求来源不合法');
   }
 

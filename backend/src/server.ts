@@ -1,6 +1,7 @@
 // Fastify 应用装配：插件注册、错误兜底、健康检查、业务路由
 import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
+import websocket from '@fastify/websocket';
 import { APP_VERSION, BODY_LIMIT, IS_PROD, TRUST_PROXY } from './config.js';
 import { getDb } from './db.js';
 import { ApiError } from './lib/errors.js';
@@ -19,6 +20,7 @@ import { registerProfileRoutes } from './routes/profiles.js';
 import { registerZooRoutes } from './routes/zoo.js';
 import { registerBlessingRoutes } from './routes/blessings.js';
 import { registerFollowerRoutes } from './routes/followers.js';
+import { registerHallRoutes } from './routes/hall.js';
 
 /** 从任意抛出物里安全取字段 */
 function readErrorField(error: unknown, field: 'statusCode' | 'code' | 'message'): unknown {
@@ -49,6 +51,8 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   // 注册 cookie 插件（session 与 csrf 都依赖）
   await app.register(cookie);
+  // 展厅同场使用 WebSocket；单条消息很小，限制 payload 防止滥用
+  await app.register(websocket, { options: { maxPayload: 4096 } });
 
   // 统一错误格式，绝不把堆栈/路径回给客户端
   app.setErrorHandler((error: unknown, request, reply) => {
@@ -120,6 +124,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerZooRoutes(app);
   await registerBlessingRoutes(app);
   await registerFollowerRoutes(app);
+  await registerHallRoutes(app);
 
   // 启动时清一次过期数据，之后每 6 小时再清一次
   purgeExpiredSessions();
