@@ -17,8 +17,14 @@ function savedTheme(): Theme {
 /** 全站主题：展厅默认暗色，可切换为亮色纸本 */
 export const theme = ref<Theme>(savedTheme());
 
+const THEME_COLOR: Record<Theme, string> = {
+  dark: '#0b0a0d',
+  light: '#f4f0e8',
+};
+
 function apply(value: Theme): void {
   document.documentElement.dataset.theme = value;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[value]);
 }
 
 apply(theme.value);

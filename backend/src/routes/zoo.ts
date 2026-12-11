@@ -17,6 +17,7 @@ import { getDb } from '../db.js';
 import { Errors } from '../lib/errors.js';
 import { writeAudit } from '../lib/audit.js';
 import { assertCsrf } from '../lib/csrf.js';
+import { sendCachedFile } from '../lib/sendFile.js';
 import { requireUser, requireAdmin } from '../lib/session.js';
 import { now } from '../lib/time.js';
 
@@ -67,8 +68,9 @@ export async function registerZooRoutes(app: FastifyInstance): Promise<void> {
             LIMIT ?`,
         )
         .all(now(), now(), limit) as ZooRow[];
-    } catch {
-      // 迁移尚未执行（字段不存在）时返回空列表
+    } catch (error) {
+      // 迁移尚未执行（字段不存在）时返回空列表，但真实故障要留下日志
+      request.log.warn({ err: error }, '抽象动物园列表查询失败');
       return reply.send({ ok: true, items: [] });
     }
 
@@ -113,9 +115,10 @@ export async function registerZooRoutes(app: FastifyInstance): Promise<void> {
     if (!fs.existsSync(row.zoo_image_path)) throw Errors.notFound('图片不存在');
 
     // 可被 CDN/浏览器缓存，因为内容基本不变
-    reply.header('Cache-Control', 'public, max-age=3600');
-    reply.header('Content-Type', 'image/webp');
-    return reply.send(fs.createReadStream(row.zoo_image_path));
+    return sendCachedFile(request, reply, row.zoo_image_path, {
+      contentType: 'image/webp',
+      cacheControl: 'public, max-age=3600, immutable',
+    });
   });
 
   // ---------- 用户开关：是否加入动物园 ----------

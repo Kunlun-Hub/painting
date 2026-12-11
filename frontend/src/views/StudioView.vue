@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   useCanvasEditor,
-  CANVAS_W,
-  CANVAS_H,
   FONT_OPTIONS,
   BRUSH_OPTIONS,
   BACKGROUND_OPTIONS,
@@ -13,6 +11,7 @@ import {
 import { api, HttpError } from '@/api/client';
 import { authState } from '@/state/auth';
 import { toast } from '@/ui/toast';
+import { vRangeFill } from '@/ui/rangeFill';
 import AppIcon from '@/components/AppIcon.vue';
 import ThemeToggle from '@/components/ThemeToggle.vue';
 
@@ -29,11 +28,21 @@ const editingId = computed(() => {
 
 const brushEl = ref<HTMLCanvasElement | null>(null);
 const textEl = ref<HTMLCanvasElement | null>(null);
+const stageEl = ref<HTMLElement | null>(null);
+const viewportEl = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 
+// 视口固定，只缩放内部画布：pan 为画布相对视口中心的平移
 const zoom = ref(1);
+const pan = reactive({ x: 0, y: 0 });
+const isPanning = ref(false);
+const spaceHeld = ref(false);
+let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
 let pinchStart = 0;
 let pinchZoom = 1;
+let pinchMidX = 0;
+let pinchMidY = 0;
 
 const artworkId = ref<number | null>(null);
 const title = ref('未命名作品');
@@ -111,26 +120,164 @@ function applyCustom(): void {
 }
 
 /**
- * 画布最大显示宽度：竖版时按可用高度反推，避免超出舞台。
- * 依赖 viewportTick，窗口尺寸变化时会重新计算。
+ * 画布在 100% 时的基准尺寸：视口可用区域内等比缩放后的「适应窗口」大小。
+ * 依赖 viewportTick，窗口或容器尺寸变化时重新计算。
  */
 const viewportTick = ref(0);
+/** 视口左右/上下内边距之和（各 18px） */
+const VIEW_PADDING = 36;
 
-const canvasMaxWidth = computed(() => {
+const canvasFitWidth = computed(() => {
   void viewportTick.value;
-  // 移动端画布占满宽度即可，高度靠 aspect-ratio 自适应
-  if (window.innerWidth <= 700) return '100%';
   const ratio = editor.doc.width / editor.doc.height;
-  const stageHeight = Math.max(320, window.innerHeight - 190);
-  const byHeight = stageHeight * ratio;
-  return `${Math.min(980, byHeight)}px`;
+  const vp = viewportEl.value;
+  const availW = Math.max(160, (vp?.clientWidth ?? window.innerWidth - 380) - VIEW_PADDING);
+  const availH = Math.max(160, (vp?.clientHeight ?? window.innerHeight - 120) - VIEW_PADDING);
+  return Math.min(availW, availH * ratio);
 });
+
+const canvasFitHeight = computed(() => {
+  const ratio = editor.doc.width / editor.doc.height;
+  return canvasFitWidth.value / ratio;
+});
+
+/** 把平移量限制在「放大后超出视口的部分」以内，保证画布不会被拖出视野 */
+function clampPan(): void {
+  const vp = viewportEl.value;
+  if (!vp) {
+    pan.x = 0;
+    pan.y = 0;
+    return;
+  }
+  const availW = Math.max(0, vp.clientWidth - VIEW_PADDING);
+  const availH = Math.max(0, vp.clientHeight - VIEW_PADDING);
+  const maxX = Math.max(0, (canvasFitWidth.value * zoom.value - availW) / 2);
+  const maxY = Math.max(0, (canvasFitHeight.value * zoom.value - availH) / 2);
+  pan.x = Math.min(maxX, Math.max(-maxX, pan.x));
+  pan.y = Math.min(maxY, Math.max(-maxY, pan.y));
+}
+
+function setZoom(next: number): void {
+  const clamped = Math.min(3, Math.max(0.4, next));
+  const prev = zoom.value;
+  if (clamped === prev) return;
+  // 以视口中心为锚点缩放：平移量按比例伸缩，画面中心保持稳定
+  const k = clamped / prev;
+  pan.x *= k;
+  pan.y *= k;
+  zoom.value = clamped;
+  clampPan();
+}
+
+/** 以某个屏幕点为锚点缩放（滚轮在指针处缩放，类似 PS） */
+function zoomAt(next: number, clientX: number, clientY: number): void {
+  const clamped = Math.min(3, Math.max(0.4, next));
+  const prev = zoom.value;
+  if (clamped === prev) return;
+  const vp = viewportEl.value;
+  if (vp) {
+    const rect = vp.getBoundingClientRect();
+    const cx = clientX - (rect.left + rect.width / 2);
+    const cy = clientY - (rect.top + rect.height / 2);
+    const k = clamped / prev;
+    pan.x = cx - (cx - pan.x) * k;
+    pan.y = cy - (cy - pan.y) * k;
+  }
+  zoom.value = clamped;
+  clampPan();
+}
+function zoomIn(): void {
+  setZoom(zoom.value + 0.15);
+}
+function zoomOut(): void {
+  setZoom(zoom.value - 0.15);
+}
+function onZoomInput(event: Event): void {
+  setZoom(Number((event.target as HTMLInputElement).value));
+}
+/** 适应窗口：回到 100% 并居中 */
+function resetView(): void {
+  zoom.value = 1;
+  pan.x = 0;
+  pan.y = 0;
+}
+
+// ---------- 画布平移（空格 + 拖动 / 中键 / 滚轮 / 双指） ----------
+function onViewportPointerDown(event: PointerEvent): void {
+  if (event.button !== 1 && !spaceHeld.value) return;
+  event.preventDefault();
+  isPanning.value = true;
+  panStart = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  cursor.visible = false;
+}
+
+function onViewportPointerMove(event: PointerEvent): void {
+  if (!isPanning.value) return;
+  pan.x = panStart.panX + (event.clientX - panStart.x);
+  pan.y = panStart.panY + (event.clientY - panStart.y);
+  clampPan();
+}
+
+function onViewportPointerUp(event: PointerEvent): void {
+  if (!isPanning.value) return;
+  isPanning.value = false;
+  const el = event.currentTarget as HTMLElement;
+  if (el.hasPointerCapture?.(event.pointerId)) el.releasePointerCapture(event.pointerId);
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  );
+}
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (event.code !== 'Space' || spaceHeld.value || isTypingTarget(event.target)) return;
+  spaceHeld.value = true;
+  cursor.visible = false;
+  event.preventDefault();
+}
+function onKeyUp(event: KeyboardEvent): void {
+  if (event.code === 'Space') spaceHeld.value = false;
+}
+function onWindowBlur(): void {
+  spaceHeld.value = false;
+  isPanning.value = false;
+}
 
 function onResize(): void {
   viewportTick.value += 1;
+  // 视口尺寸变化后重新裁剪平移范围
+  requestAnimationFrame(() => clampPan());
 }
-onMounted(() => window.addEventListener('resize', onResize));
-onBeforeUnmount(() => window.removeEventListener('resize', onResize));
+onMounted(() => {
+  window.addEventListener('resize', onResize);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onWindowBlur);
+  // 首帧完成布局后再按视口真实尺寸计算一次画布基准尺寸
+  requestAnimationFrame(() => {
+    viewportTick.value += 1;
+    clampPan();
+  });
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize);
+  window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('keyup', onKeyUp);
+  window.removeEventListener('blur', onWindowBlur);
+});
+
+// 文档尺寸变化（切换比例/裁剪）后，重新约束平移
+watch(canvasFitWidth, () => {
+  void nextTick(clampPan);
+});
 
 // ---------- 笔触大小提示圈 ----------
 
@@ -163,6 +310,11 @@ const previewDiameter = computed(() =>
 let cursorScale = 1;
 
 function updateBrushCursor(event: PointerEvent): void {
+  // 平移模式下不显示笔触圈
+  if (spaceHeld.value || isPanning.value) {
+    cursor.visible = false;
+    return;
+  }
   const tool = editor.editor.tool;
   if (tool !== 'brush' && tool !== 'eraser') {
     cursor.visible = false;
@@ -263,6 +415,8 @@ function syncCanvases(): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  // 空格/中键用于平移画布，不进入绘制
+  if (spaceHeld.value || event.button === 1) return;
   updateBrushCursor(event);
   const canvas = event.currentTarget as HTMLCanvasElement;
   canvas.setPointerCapture(event.pointerId);
@@ -280,6 +434,7 @@ function onPointerUp(): void {
 
 /** 文字层上的指针事件：主要负责选中与拖拽 */
 function onTextPointerDown(event: PointerEvent): void {
+  if (spaceHeld.value || event.button === 1) return;
   updateBrushCursor(event);
   const canvas = event.currentTarget as HTMLCanvasElement;
   canvas.setPointerCapture(event.pointerId);
@@ -301,24 +456,28 @@ function onCanvasClick(event: MouseEvent): void {
   toast('已插入文字，「移动」可拖拽');
 }
 
-// 双指缩放
+// 双指缩放 + 双指平移
 function onTouchStart(event: TouchEvent): void {
   if (event.touches.length === 2) {
-    pinchStart = Math.hypot(
-      event.touches[0].clientX - event.touches[1].clientX,
-      event.touches[0].clientY - event.touches[1].clientY,
-    );
+    const [a, b] = [event.touches[0], event.touches[1]];
+    pinchStart = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
     pinchZoom = zoom.value;
+    pinchMidX = (a.clientX + b.clientX) / 2;
+    pinchMidY = (a.clientY + b.clientY) / 2;
   }
 }
 
 function onTouchMove(event: TouchEvent): void {
   if (event.touches.length !== 2 || !pinchStart) return;
-  const distance = Math.hypot(
-    event.touches[0].clientX - event.touches[1].clientX,
-    event.touches[0].clientY - event.touches[1].clientY,
-  );
-  zoom.value = Math.min(3, Math.max(0.4, (pinchZoom * distance) / pinchStart));
+  const [a, b] = [event.touches[0], event.touches[1]];
+  const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  const midX = (a.clientX + b.clientX) / 2;
+  const midY = (a.clientY + b.clientY) / 2;
+  setZoom((pinchZoom * distance) / pinchStart);
+  // setZoom 已按比例伸缩平移量，这里再叠加双指中点的位移
+  pan.x += midX - pinchMidX;
+  pan.y += midY - pinchMidY;
+  clampPan();
   event.preventDefault();
 }
 
@@ -327,9 +486,19 @@ function onTouchEnd(): void {
 }
 
 function onWheel(event: WheelEvent): void {
-  if (!event.ctrlKey && !event.metaKey) return;
+  // 滚轮直接缩放（以指针为锚点，类似在线 PS）；
+  // Shift + 滚轮在放大后用于平移，方便触控板用户。
+  if (event.shiftKey) {
+    if (zoom.value <= 1) return;
+    event.preventDefault();
+    pan.x -= event.deltaX || event.deltaY;
+    clampPan();
+    return;
+  }
   event.preventDefault();
-  zoom.value = Math.min(3, Math.max(0.4, zoom.value - event.deltaY * 0.001));
+  // deltaMode: 0=像素 1=行 2=页，行模式下换算成更小的步进
+  const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+  zoomAt(zoom.value * Math.exp(-delta * 0.0015), event.clientX, event.clientY);
 }
 
 // 图片上传
@@ -578,73 +747,77 @@ watch(title, () => {
         </button>
       </aside>
 
-      <!-- 画布 -->
-      <section class="stage-area" @wheel="onWheel">
-        <div class="canvas-wrap" :style="{ maxWidth: canvasMaxWidth }">
-          <div
-            class="canvas-shell"
-            :style="{
-              transform: `scale(${zoom})`,
-              aspectRatio: `${editor.doc.width} / ${editor.doc.height}`,
-            }"
-          >
-            <canvas
-              ref="brushEl"
-              class="layer"
-              @pointerdown="onPointerDown"
-              @pointermove="onPointerMove"
-              @pointerup="onPointerUp"
-              @pointerleave="hideBrushCursor"
-              @pointercancel="onPointerUp"
-              @touchstart="onTouchStart"
-              @touchmove="onTouchMove"
-              @touchend="onTouchEnd"
-            ></canvas>
-            <canvas
-              ref="textEl"
-              class="layer text-layer"
-              :class="{
-                active: editor.editor.tool === 'text' || editor.editor.tool === 'move',
-                moving: editor.editor.tool === 'move',
-              }"
-              @pointerdown="onTextPointerDown"
-              @pointermove="onTextPointerMove"
-              @pointerup="onPointerUp"
-              @pointerleave="hideBrushCursor"
-              @pointercancel="onPointerUp"
-              @click="onCanvasClick"
-            ></canvas>
-            <!-- 参考线覆盖层 -->
-            <div v-if="editor.editor.showGuides" class="guides">
-              <span class="g v" style="left: 33.333%"></span>
-              <span class="g v" style="left: 66.666%"></span>
-              <span class="g h" style="top: 33.333%"></span>
-              <span class="g h" style="top: 66.666%"></span>
-              <span class="g v center"></span>
-              <span class="g h center-h"></span>
-            </div>
-            <!-- 笔触大小提示圈（跟随指针） -->
-            <span
-              v-if="cursor.visible"
-              class="brush-cursor"
-              :class="{ eraser: editor.editor.tool === 'eraser' }"
+      <!-- 画布：视口固定，内部画布缩放 + 平移 -->
+      <section ref="stageEl" class="stage-area">
+        <div
+          ref="viewportEl"
+          class="canvas-viewport"
+          :class="{ pannable: zoom > 1 || spaceHeld, panning: isPanning, space: spaceHeld }"
+          @wheel="onWheel"
+          @pointerdown="onViewportPointerDown"
+          @pointermove="onViewportPointerMove"
+          @pointerup="onViewportPointerUp"
+          @pointercancel="onViewportPointerUp"
+        >
+          <div class="canvas-pan" :style="{ transform: `translate(${pan.x}px, ${pan.y}px)` }">
+            <div
+              class="canvas-shell"
               :style="{
-                left: `${cursor.x}px`,
-                top: `${cursor.y}px`,
-                width: `${cursor.size}px`,
-                height: `${cursor.size}px`,
+                width: `${canvasFitWidth}px`,
+                aspectRatio: `${editor.doc.width} / ${editor.doc.height}`,
+                transform: `scale(${zoom})`,
               }"
-            ></span>
+            >
+              <canvas
+                ref="brushEl"
+                class="layer"
+                @pointerdown="onPointerDown"
+                @pointermove="onPointerMove"
+                @pointerup="onPointerUp"
+                @pointerleave="hideBrushCursor"
+                @pointercancel="onPointerUp"
+                @touchstart="onTouchStart"
+                @touchmove="onTouchMove"
+                @touchend="onTouchEnd"
+              ></canvas>
+              <canvas
+                ref="textEl"
+                class="layer text-layer"
+                :class="{
+                  active: editor.editor.tool === 'text' || editor.editor.tool === 'move',
+                  moving: editor.editor.tool === 'move',
+                }"
+                @pointerdown="onTextPointerDown"
+                @pointermove="onTextPointerMove"
+                @pointerup="onPointerUp"
+                @pointerleave="hideBrushCursor"
+                @pointercancel="onPointerUp"
+                @click="onCanvasClick"
+              ></canvas>
+              <!-- 参考线覆盖层 -->
+              <div v-if="editor.editor.showGuides" class="guides">
+                <span class="g v" style="left: 33.333%"></span>
+                <span class="g v" style="left: 66.666%"></span>
+                <span class="g h" style="top: 33.333%"></span>
+                <span class="g h" style="top: 66.666%"></span>
+                <span class="g v center"></span>
+                <span class="g h center-h"></span>
+              </div>
+              <!-- 笔触大小提示圈（跟随指针） -->
+              <span
+                v-if="cursor.visible"
+                class="brush-cursor"
+                :class="{ eraser: editor.editor.tool === 'eraser' }"
+                :style="{
+                  left: `${cursor.x}px`,
+                  top: `${cursor.y}px`,
+                  width: `${cursor.size}px`,
+                  height: `${cursor.size}px`,
+                }"
+              ></span>
+            </div>
           </div>
-        </div>
-        <div class="zoombar">
-          <button class="btn btn-sm" aria-label="缩小" @click="zoom = Math.max(0.4, zoom - 0.15)">
-            <AppIcon name="minus" :size="14" />
-          </button>
-          <span>{{ Math.round(zoom * 100) }}%</span>
-          <button class="btn btn-sm" aria-label="放大" @click="zoom = Math.min(3, zoom + 0.15)">
-            <AppIcon name="plus" :size="14" />
-          </button>
+          <div class="pan-hint">滚轮缩放 · 空格 + 拖动平移</div>
         </div>
       </section>
 
@@ -704,7 +877,7 @@ watch(title, () => {
 
           <div>
             <div class="field-label"><span>笔触</span><span class="val">{{ editor.editor.width }} px</span></div>
-            <input v-model.number="editor.editor.width" type="range" min="1" max="80" />
+            <input v-range-fill v-model.number="editor.editor.width" type="range" min="1" max="80" />
             <div class="stroke-preview">
               <span
                 class="stroke-preview-dot"
@@ -716,7 +889,7 @@ watch(title, () => {
 
           <div>
             <div class="field-label"><span>不透明度</span><span class="val">{{ Math.round(editor.editor.opacity * 100) }}%</span></div>
-            <input v-model.number="editor.editor.opacity" type="range" min="0.05" max="1" step="0.05" />
+            <input v-range-fill v-model.number="editor.editor.opacity" type="range" min="0.05" max="1" step="0.05" />
           </div>
         </template>
 
@@ -735,6 +908,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>字号</span><span class="val">{{ editor.editor.fontSize }} px</span></div>
             <input
+v-range-fill
               :value="editor.editor.fontSize"
               type="range" min="16" max="400"
               @input="editor.editor.fontSize = +($event.target as HTMLInputElement).value; editor.updateSelected({ fontSize: editor.editor.fontSize })"
@@ -744,6 +918,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>字重</span><span class="val">{{ selText?.weight ?? 800 }}</span></div>
             <input
+v-range-fill
               :value="selText?.weight ?? 800"
               type="range" min="100" max="900" step="100"
               @input="editor.updateSelected({ weight: +($event.target as HTMLInputElement).value })"
@@ -753,6 +928,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>字间距</span><span class="val">{{ editor.editor.letterSpacing }} px</span></div>
             <input
+v-range-fill
               :value="editor.editor.letterSpacing"
               type="range" min="0" max="60"
               @input="editor.editor.letterSpacing = +($event.target as HTMLInputElement).value; editor.updateSelected({ letterSpacing: editor.editor.letterSpacing })"
@@ -762,6 +938,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>行高</span><span class="val">{{ editor.editor.lineHeight.toFixed(2) }}</span></div>
             <input
+v-range-fill
               :value="editor.editor.lineHeight"
               type="range" min="0.8" max="3" step="0.05"
               @input="editor.editor.lineHeight = +($event.target as HTMLInputElement).value; editor.updateSelected({ lineHeight: editor.editor.lineHeight })"
@@ -771,6 +948,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>描边</span><span class="val">{{ editor.editor.strokeWidth }} px</span></div>
             <input
+v-range-fill
               :value="editor.editor.strokeWidth"
               type="range" min="0" max="20"
               @input="editor.editor.strokeWidth = +($event.target as HTMLInputElement).value; editor.updateSelected({ strokeWidth: editor.editor.strokeWidth })"
@@ -780,6 +958,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>旋转</span><span class="val">{{ editor.editor.rotationDeg }}°</span></div>
             <input
+v-range-fill
               :value="editor.editor.rotationDeg"
               type="range" min="-180" max="180"
               @input="editor.editor.rotationDeg = +($event.target as HTMLInputElement).value; editor.updateSelected({ rotation: (editor.editor.rotationDeg * Math.PI) / 180 })"
@@ -811,6 +990,7 @@ watch(title, () => {
             <div>
               <div class="field-label"><span>大小</span><span class="val">{{ Math.round(selImage.width) }} px</span></div>
               <input
+v-range-fill
                 :value="selImage.width"
                 type="range" min="40" max="1600"
                 @input="(() => {
@@ -823,6 +1003,7 @@ watch(title, () => {
             <div>
               <div class="field-label"><span>旋转</span><span class="val">{{ Math.round((selImage.rotation * 180) / Math.PI) }}°</span></div>
               <input
+v-range-fill
                 :value="(selImage.rotation * 180) / Math.PI"
                 type="range" min="-180" max="180"
                 @input="editor.updateImage({ rotation: (+($event.target as HTMLInputElement).value * Math.PI) / 180 })"
@@ -831,6 +1012,7 @@ watch(title, () => {
             <div>
               <div class="field-label"><span>不透明度</span><span class="val">{{ Math.round(selImage.opacity * 100) }}%</span></div>
               <input
+v-range-fill
                 :value="selImage.opacity"
                 type="range" min="0.1" max="1" step="0.05"
                 @input="editor.updateImage({ opacity: +($event.target as HTMLInputElement).value })"
@@ -979,6 +1161,33 @@ watch(title, () => {
             </div>
           </div>
         </template>
+
+        <!-- 视图缩放：常驻在面板底部，任何标签页都能操作 -->
+        <div class="panel-zoom">
+          <div class="field-label">
+            <span>视图缩放</span>
+            <span class="val">{{ Math.round(zoom * 100) }}%</span>
+          </div>
+          <div class="zoom-row">
+            <button class="btn btn-sm zoom-step" aria-label="缩小" @click="zoomOut">
+              <AppIcon name="minus" :size="14" />
+            </button>
+            <input
+              v-range-fill
+              type="range"
+              min="0.4"
+              max="3"
+              step="0.05"
+              :value="zoom"
+              aria-label="缩放比例"
+              @input="onZoomInput"
+            />
+            <button class="btn btn-sm zoom-step" aria-label="放大" @click="zoomIn">
+              <AppIcon name="plus" :size="14" />
+            </button>
+            <button class="btn btn-sm zoom-fit" @click="resetView">适应</button>
+          </div>
+        </div>
       </aside>
     </div>
 
@@ -999,7 +1208,7 @@ watch(title, () => {
         </div>
         <div v-if="exportPreset === 'original'" class="field">
           <label>缩放 {{ exportScale.toFixed(1) }}x</label>
-          <input v-model.number="exportScale" type="range" min="1" max="2" step="0.5" />
+          <input v-range-fill v-model.number="exportScale" type="range" min="1" max="2" step="0.5" />
         </div>
         <div class="field">
           <label>格式</label>
@@ -1018,450 +1227,4 @@ watch(title, () => {
   </div>
 </template>
 
-<style scoped>
-.studio {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-  z-index: 50;
-}
-
-/* 顶栏 */
-.studio-bar {
-  height: 54px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--topbar-bg);
-}
-.back-btn {
-  width: 32px; height: 32px; border-radius: 8px;
-  border: 1px solid var(--line); background: none; color: var(--muted);
-  display: grid; place-items: center;
-}
-.back-btn:hover { color: var(--ink); background: var(--glass); }
-.brand-mini { display: flex; align-items: center; gap: 8px; }
-.brand-mini .mark {
-  width: 18px; height: 18px; border-radius: 5px;
-  background: linear-gradient(135deg, var(--accent), #c94f2b 60%, var(--accent2));
-}
-.brand-mini .main { font-size: 13px; font-weight: 900; }
-.sep { color: var(--faint); }
-.title-input {
-  background: transparent; border: 1px solid transparent; border-radius: 8px;
-  color: var(--ink); font-size: 15px; font-weight: 700; padding: 5px 10px;
-  width: 200px; outline: none; font-family: inherit;
-}
-.title-input:hover, .title-input:focus { border-color: var(--line); background: var(--glass); }
-.save-state { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.save-state.dirty { color: var(--warn); }
-.spacer { flex: 1; }
-
-.toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12.5px; color: var(--muted); cursor: pointer; white-space: nowrap;
-}
-.toggle input { accent-color: var(--accent); }
-
-/* 主体 */
-.studio-body { flex: 1; display: flex; min-height: 0; }
-
-.toolrail {
-  width: 66px; flex: none; border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 12px 0; background: var(--bg-elev-1);
-}
-.tool {
-  width: 48px; height: 46px; border-radius: 11px; border: 1px solid transparent;
-  background: transparent; color: var(--muted);
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 3px; font-size: 10.5px; transition: 0.15s;
-}
-.tool:hover { color: var(--ink); background: var(--glass); }
-.tool.on { color: var(--ink); background: var(--accent-soft); border-color: rgba(232, 115, 74, 0.35); }
-.toolrail .divider { width: 28px; height: 1px; background: var(--line); margin: 6px 0; }
-
-.stage-area {
-  flex: 1; min-width: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 10px; padding: 18px;
-  background: radial-gradient(circle at 50% 40%, rgba(201, 168, 106, 0.05), transparent 60%), #08070b;
-  overflow: auto;
-}
-.canvas-wrap { width: min(100%, 980px); }
-.canvas-shell {
-  position: relative; width: 100%;
-  border-radius: 10px; background: #0e0c12;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--line);
-  overflow: hidden; transform-origin: center;
-}
-.layer {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  touch-action: none; display: block;
-}
-.layer:first-child { background: #0e0c12; cursor: crosshair; }
-.text-layer { background: transparent; pointer-events: none; }
-.text-layer.active { pointer-events: auto; }
-.text-layer.moving { cursor: move; }
-.text-layer.moving:active { cursor: grabbing; }
-
-.guides { position: absolute; inset: 0; pointer-events: none; }
-.g { position: absolute; background: rgba(232, 115, 74, 0.35); }
-.g.v { top: 0; bottom: 0; width: 1px; }
-.g.h { left: 0; right: 0; height: 1px; }
-.g.center { left: 50%; background: rgba(232, 115, 74, 0.5); }
-.g.center-h { top: 50%; background: rgba(232, 115, 74, 0.5); }
-
-/* 笔触大小提示圈 */
-.brush-cursor {
-  position: absolute;
-  box-sizing: border-box;
-  transform: translate(-50%, -50%);
-  border: 1.5px solid rgba(255, 255, 255, 0.9);
-  border-radius: 50%;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
-  pointer-events: none;
-  z-index: 6;
-}
-.brush-cursor::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.9);
-  transform: translate(-50%, -50%);
-}
-.brush-cursor.eraser { border-style: dashed; }
-
-.zoombar {
-  display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
-  background: var(--panel-solid); border: 1px solid var(--line);
-  border-radius: 8px; padding: 4px 6px;
-}
-
-/* 面板 */
-.panel {
-  width: 262px; flex: none; border-left: 1px solid var(--line);
-  background: var(--bg-elev-1); padding: 14px; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 16px;
-}
-.tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 3px;
-  background: var(--input-bg);
-  border-radius: 10px;
-  padding: 3px;
-}
-.tabs button {
-  height: 30px; border: none; background: none; border-radius: 8px;
-  color: var(--muted); font-size: 12.5px; padding: 0 2px;
-}
-.tabs button.on { background: var(--chip-bg); color: var(--ink); }
-
-.field-label {
-  display: flex; justify-content: space-between; font-size: 12px;
-  color: var(--muted); margin-bottom: 8px;
-}
-.field-label .val { color: var(--ink-2); font-variant-numeric: tabular-nums; }
-
-.brush-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.brush-btn {
-  height: 32px; border-radius: 8px; border: 1px solid var(--line);
-  background: transparent; color: var(--muted); font-size: 12.5px;
-}
-.brush-btn:hover { color: var(--ink); border-color: var(--line-strong); }
-.brush-btn.on { color: var(--ink); background: var(--accent-soft); border-color: rgba(232, 115, 74, 0.4); }
-
-.bg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.bg-btn {
-  height: 32px; border-radius: 8px; border: 1px solid var(--line);
-  background: transparent; color: var(--muted); font-size: 12.5px;
-}
-.bg-btn:hover { color: var(--ink); border-color: var(--line-strong); }
-.bg-btn.on { color: var(--ink); background: var(--accent-soft); border-color: rgba(232, 115, 74, 0.4); }
-
-.color-input {
-  width: 100%; height: 32px; background: none; border: 1px solid var(--line);
-  border-radius: 8px; padding: 2px; margin-bottom: 8px;
-}
-.swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
-.sw { aspect-ratio: 1; border-radius: 6px; border: 2px solid transparent; cursor: pointer; }
-.sw:hover { transform: scale(1.1); }
-.sw.on { border-color: var(--ink); box-shadow: 0 0 0 2px var(--accent-soft); }
-
-input[type="range"] { width: 100%; accent-color: var(--accent); }
-
-/* 笔触粗细预览 */
-.stroke-preview {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  height: 64px;
-  margin-top: 8px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  background: var(--panel-soft);
-  overflow: hidden;
-}
-.stroke-preview-dot {
-  flex: none;
-  box-sizing: border-box;
-  border: 1.5px solid var(--ink-2);
-  border-radius: 50%;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
-}
-.stroke-preview-dot.eraser { border-style: dashed; }
-
-select {
-  width: 100%; background: var(--glass); border: 1px solid var(--line);
-  border-radius: 8px; padding: 8px 10px; color: var(--ink);
-  font-family: inherit; font-size: 13px; outline: none;
-}
-
-.seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-.seg button {
-  height: 30px; border-radius: 8px; border: 1px solid var(--line);
-  background: transparent; color: var(--muted); font-size: 12px;
-}
-.seg button.on { color: var(--ink); background: var(--chip-bg); border-color: var(--line-strong); }
-
-.selected-info {
-  font-size: 12px; color: var(--muted); line-height: 1.55;
-  background: var(--panel-soft); border: 1px solid var(--line);
-  border-radius: 8px; padding: 9px 11px; margin-bottom: 8px;
-}
-
-.size-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.num-input {
-  width: 64px;
-  height: 30px;
-  background: var(--glass);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink);
-  font-size: 12.5px;
-  font-family: inherit;
-  padding: 0 8px;
-  outline: none;
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-.num-input::-webkit-outer-spin-button,
-.num-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.num-input:focus { border-color: rgba(232, 115, 74, 0.5); }
-
-.size-row .x { color: var(--faint); font-size: 12px; }
-
-.seg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-.seg2 button {
-  height: 30px; border-radius: 8px; border: 1px solid var(--line);
-  background: transparent; color: var(--muted); font-size: 12px;
-}
-.seg2 button.on { color: var(--ink); background: var(--chip-bg); border-color: var(--line-strong); }
-
-.full { width: 100%; }
-
-/* 图层列表 */
-.layer-list { display: flex; flex-direction: column; gap: 4px; }
-
-.layer-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: var(--panel-soft);
-  cursor: pointer;
-  transition: 0.15s;
-}
-.layer-row:hover { background: var(--hover-bg); }
-.layer-row.active {
-  border-color: rgba(232, 115, 74, 0.45);
-  background: rgba(232, 115, 74, 0.1);
-}
-
-.eye-btn {
-  width: 22px; height: 22px; flex: none;
-  border: none; background: none;
-  color: var(--accent); border-radius: 5px;
-  display: grid; place-items: center;
-}
-.eye-btn:hover { background: var(--chip-bg); }
-.eye-btn.off { color: var(--faint); }
-
-.layer-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.layer-name { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.layer-count { font-size: 10.5px; color: var(--faint); }
-
-.layer-ops { display: flex; gap: 2px; flex: none; }
-.op-btn {
-  width: 20px; height: 20px;
-  border: 1px solid var(--line);
-  background: none; border-radius: 5px;
-  color: var(--muted);
-  padding: 0;
-  display: grid; place-items: center;
-}
-.op-btn:hover:not(:disabled) { color: var(--ink); background: var(--glass); }
-.op-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-
-.mini-btn {
-  border: 1px solid var(--line);
-  background: none;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 11px;
-  padding: 2px 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.mini-btn:hover { color: var(--ink); background: var(--glass); }
-
-.assign-btn {
-  height: 28px;
-  border-radius: 7px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.assign-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--glass); }
-
-/* 移动端 */
-/* 移动端抽屉相关：桌面端默认隐藏 */
-.tool-settings { display: none; }
-.panel-backdrop { display: none; }
-.panel-mobile-head { display: none; }
-.show-sm { display: none !important; }
-
-.mobile-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.menu-item {
-  height: 44px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--panel-soft);
-  color: var(--ink);
-  font-size: 14px;
-  text-align: left;
-  padding: 0 14px;
-  font-family: inherit;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.menu-item:active { background: var(--glass); }
-.menu-item.danger { color: var(--danger-fg); border-color: rgba(224, 92, 92, 0.3); }
-
-@media (max-width: 700px) {
-  .studio-bar { padding: 0 10px; gap: 8px; }
-  .brand-mini, .sep, .save-state, .hide-sm { display: none !important; }
-  .show-sm { display: inline-flex !important; }
-  .title-input { width: auto; flex: 1; font-size: 14px; }
-
-  .studio-body { flex-direction: column; }
-  .toolrail {
-    order: 2; width: 100%; flex-direction: row; justify-content: space-around;
-    padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
-    border-right: none; border-top: 1px solid var(--line); flex: none;
-  }
-  .toolrail .divider { display: none; }
-  .tool { width: 52px; height: 46px; }
-  .tool-settings { display: flex; }
-  .stage-area {
-    order: 1;
-    padding: 8px;
-    flex: 1;
-    justify-content: flex-start;
-    padding-top: 14px;
-  }
-  .canvas-wrap { width: 100%; }
-  .zoombar { margin-top: 6px; }
-
-  /* 面板改为底部抽屉 */
-  .panel-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 90;
-    background: var(--mask);
-    backdrop-filter: blur(4px);
-  }
-
-  .panel {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 95;
-    width: 100%;
-    max-height: 70vh;
-    border-left: none;
-    border-top: 1px solid var(--line-strong);
-    border-radius: 18px 18px 0 0;
-    padding: 0 14px calc(14px + env(safe-area-inset-bottom));
-    transform: translateY(100%);
-    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
-    overflow-y: auto;
-    box-shadow: 0 -16px 48px var(--shadow);
-    display: flex;
-  }
-
-  .panel.mobile-open { transform: translateY(0); }
-
-  .panel-mobile-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background: var(--bg-elev-1);
-    padding: 12px 0 10px;
-    margin: 0 -14px;
-    padding-left: 14px;
-    padding-right: 14px;
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
-    color: var(--muted);
-  }
-
-  .panel-close {
-    width: 28px; height: 28px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: none;
-    color: var(--muted);
-    display: grid;
-    place-items: center;
-  }
-  .panel-close:active { background: var(--glass); }
-
-  /* 抽屉内标签铺满 */
-  .panel .tabs { margin-top: 12px; }
-  .panel > *:last-child { margin-bottom: 8px; }
-}
-</style>
+<style scoped src="./StudioView.css"></style>

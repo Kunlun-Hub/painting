@@ -15,6 +15,8 @@ export function validNickname(input: unknown): string | null {
   const value = input.trim();
   // 2-20 字，去掉控制字符
   if (value.length < 2 || value.length > 20) return null;
+  // 这里就是要检测控制字符，属于特例
+  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(value)) return null;
   return value;
 }

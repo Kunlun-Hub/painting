@@ -2,23 +2,51 @@
 // 双提交 token 由前端读取非 httpOnly 的 csrf cookie 带回请求头，二者其一不满足即拒
 import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { IS_PROD } from '../config.js';
+import { APP_ORIGIN, IS_PROD } from '../config.js';
 import { ApiError } from './errors.js';
 
 export const CSRF_COOKIE = 'csrf';
 export const CSRF_HEADER = 'x-csrf-token';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-/** 允许的来源：生产域名 + 本地开发 */
-function allowedOrigins(): string[] {
-  const raw = process.env.APP_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080';
-  const list = raw
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (IS_PROD) list.push('https://and888.cn', 'https://www.and888.cn');
-  return list;
+const DEV_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:8080',
+  'http://127.0.0.1:8080',
+];
+
+/** 去掉路径，只保留 scheme + host + port */
+function normalizeOrigin(value: string): string | null {
+  try {
+    return new URL(value.trim()).origin;
+  } catch {
+    return null;
+  }
 }
+
+function collectOrigins(raw: string | undefined): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((item) => normalizeOrigin(item))
+    .filter((item): item is string => Boolean(item));
+}
+
+/**
+ * 允许的来源，启动时解析一次。
+ * APP_ORIGIN 是站点主地址；APP_ORIGINS 仅用于额外域名（可选，逗号分隔）。
+ */
+const ALLOWED_ORIGINS: readonly string[] = (() => {
+  const list = new Set<string>(collectOrigins(APP_ORIGIN));
+  for (const origin of collectOrigins(process.env.APP_ORIGINS)) list.add(origin);
+  if (!IS_PROD) {
+    for (const origin of DEV_ORIGINS) list.add(origin);
+  } else {
+    list.add('https://and888.cn');
+    list.add('https://www.and888.cn');
+  }
+  return [...list];
+})();
 
 /** 给会话下发一个 csrf cookie（非 httpOnly，供前端读取） */
 export function issueCsrf(reply: FastifyReply): string {
@@ -38,16 +66,15 @@ export function issueCsrf(reply: FastifyReply): string {
  * 只比对 origin（scheme+host+port），不比对完整路径。
  */
 function originAllowed(request: FastifyRequest): boolean {
-  const allowed = allowedOrigins();
   const origin = request.headers.origin;
   if (typeof origin === 'string' && origin !== 'null') {
-    return allowed.includes(origin);
+    return ALLOWED_ORIGINS.includes(origin);
   }
 
   const referer = request.headers.referer;
   if (typeof referer === 'string') {
     try {
-      return allowed.includes(new URL(referer).origin);
+      return ALLOWED_ORIGINS.includes(new URL(referer).origin);
     } catch {
       return false;
     }

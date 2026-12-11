@@ -20,6 +20,10 @@ async function main(): Promise<void> {
   if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(password)) {
     fail('ADMIN_INIT_PASSWORD 至少 8 位，且必须同时包含字母和数字');
   }
+  // 示例文件里出现过这个默认值，直接拒绝，避免线上沿用
+  if (password === 'ChangeMe123') {
+    fail('ADMIN_INIT_PASSWORD 不能使用示例默认密码，请换成自己的强密码');
+  }
 
   const db = getDb();
 

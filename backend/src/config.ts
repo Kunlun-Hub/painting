@@ -9,6 +9,12 @@ function readInt(name: string, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function readBool(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw == null || raw === '') return fallback;
+  return raw === '1' || raw.toLowerCase() === 'true';
+}
+
 /** 监听端口 */
 export const PORT = readInt('PORT', 3000);
 /** 监听地址（容器内必须 0.0.0.0） */
@@ -21,6 +27,11 @@ export const UPLOADS_DIR = path.resolve(process.env.UPLOADS_DIR ?? './uploads');
 export const APP_VERSION = process.env.APP_VERSION ?? '0.1.0';
 /** 生产环境标记 */
 export const IS_PROD = process.env.NODE_ENV === 'production';
+/**
+ * 是否信任反向代理的 X-Forwarded-* 头。
+ * 默认生产开启（前置 nginx），直连部署时应显式设为 0，避免客户端伪造 IP 绕过限流。
+ */
+export const TRUST_PROXY = readBool('TRUST_PROXY', IS_PROD);
 /** 站点对外地址，用于生成一次性链接 */
 export const APP_ORIGIN = process.env.APP_ORIGIN ?? (IS_PROD ? 'https://and888.cn' : 'http://127.0.0.1:8080');
 /** 请求体上限：阶段 5 要接收 base64 图片，预留 12MB */

@@ -48,10 +48,10 @@ services:
       dockerfile: nginx/Dockerfile
     container_name: and888-web
     restart: unless-stopped
-    # 默认只暴露调试端口；生产（80/443）由 deploy/docker-compose.prod.yml 覆盖
+    # 调试端口只绑本机回环，避免生产环境通过 IP:8080 绕过 HTTPS
     # 注意：容器内 nginx 监听 80（见 nginx/Dockerfile 打包的 default.conf）
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
     depends_on:
       api:
         condition: service_healthy

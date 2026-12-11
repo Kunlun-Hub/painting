@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+dist
+**/dist
+package-lock.json
+*.db
+*.db-wal
+*.db-shm
+data
+uploads
+backup
+frontend/public
+deploy
+nginx
+*.md

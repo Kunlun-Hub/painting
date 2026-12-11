@@ -5,6 +5,7 @@ import SiteHeader from '@/components/SiteHeader.vue';
 import SiteFooter from '@/components/SiteFooter.vue';
 import ToastHost from '@/components/ToastHost.vue';
 import AuthModal from '@/components/AuthModal.vue';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { api } from '@/api/client';
 import { siteState } from '@/ui/siteState';
 import { refreshMe } from '@/state/auth';
@@ -40,6 +41,7 @@ onMounted(() => {
   </RouterView>
 
   <AuthModal />
+  <ConfirmDialog />
   <ToastHost />
 </template>
 

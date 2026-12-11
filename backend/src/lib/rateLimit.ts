@@ -10,13 +10,20 @@ export type RateKey = string;
  * 检查并消费一次配额。
  * @returns 是否允许本次操作
  */
+const RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** 清掉超过保留期的限流记录（启动与定时维护时调用） */
+export function purgeOldRateLimits(olderThanMs = RETENTION_MS): void {
+  getDb().prepare('DELETE FROM rate_limits WHERE created_at < ?').run(Date.now() - olderThanMs);
+}
+
 export function consume(key: RateKey, limit: number, windowMs = WINDOW_MS): boolean {
   const now = Date.now();
   const windowStart = now - windowMs;
   const db = getDb();
 
   const tx = db.transaction(() => {
-    db.prepare('DELETE FROM rate_limits WHERE created_at < ?').run(now - 24 * 60 * 60 * 1000);
+    purgeOldRateLimits();
     const row = db
       .prepare('SELECT COUNT(*) AS c FROM rate_limits WHERE key = ? AND created_at >= ?')
       .get(key, windowStart) as { c: number };
