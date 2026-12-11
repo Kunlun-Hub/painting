@@ -5,6 +5,7 @@ import { api, HttpError, type CommentItem, type VoteState } from '@/api/client';
 import { authState } from '@/state/auth';
 import { openAuth } from '@/ui/authModal';
 import { toast } from '@/ui/toast';
+import AppIcon from '@/components/AppIcon.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -224,28 +225,30 @@ function fmt(ts: number): string {
 
 <template>
   <div class="wrap detail-view">
-    <button class="btn btn-sm btn-ghost back" @click="router.back()">← 返回</button>
+    <button class="btn btn-sm btn-ghost back" @click="router.back()">
+      <AppIcon name="arrow-left" :size="15" />返回
+    </button>
 
     <!-- 未登录 -->
-    <div v-if="gate === 'guest'" class="panel">
-      <div class="ico">🔒</div>
+    <div v-if="gate === 'guest'" class="gate-panel">
+      <span class="gate-icon"><AppIcon name="lock" :size="20" /></span>
       <h1>仅注册用户可见</h1>
-      <p class="muted">作品内容不对外公开，登录并审核通过后才能查看。</p>
+      <p>登录并通过审核后即可查看作品。</p>
       <button class="btn btn-primary" @click="openAuth('login')">登录查看</button>
     </div>
 
     <!-- 待审核 -->
-    <div v-else-if="gate === 'pending'" class="panel">
-      <div class="ico">⏳</div>
+    <div v-else-if="gate === 'pending'" class="gate-panel">
+      <span class="gate-icon"><AppIcon name="clock" :size="20" /></span>
       <h1>账号正在审核中</h1>
-      <p class="muted">管理员通过后即可浏览作品详情。</p>
+      <p>管理员通过后即可浏览作品详情。</p>
     </div>
 
-    <div v-else-if="loading" class="panel"><p class="muted">加载中…</p></div>
+    <div v-else-if="loading" class="gate-panel"><p class="muted">加载中…</p></div>
 
-    <div v-else-if="error" class="panel">
+    <div v-else-if="error" class="gate-panel">
       <h1>无法打开该作品</h1>
-      <p class="muted">{{ errorCode === 'NOT_FOUND' ? '作品不存在或已下架。' : error }}</p>
+      <p>{{ errorCode === 'NOT_FOUND' ? '作品不存在或已下架。' : error }}</p>
     </div>
 
     <div v-else-if="artwork" class="detail">
@@ -257,7 +260,7 @@ function fmt(ts: number): string {
         <div class="title-block">
           <h1>{{ artwork.title }}</h1>
           <div class="byline">
-            <span class="avatar"></span>
+            <span class="avatar">{{ artwork.author.slice(0, 1) }}</span>
             <RouterLink
               :to="`/u/${encodeURIComponent(artwork.author)}`"
               class="author-link"
@@ -275,7 +278,7 @@ function fmt(ts: number): string {
             :disabled="busyLike"
             @click="toggleLike"
           >
-            <span class="heart">{{ artwork.liked ? '♥' : '♡' }}</span>
+            <AppIcon name="heart" :size="15" :filled="artwork.liked" />
             赞 <b>{{ artwork.like_count }}</b>
           </button>
           <button
@@ -284,13 +287,16 @@ function fmt(ts: number): string {
             :disabled="busyDislike"
             @click="toggleDislike"
           >
-            <span class="thumb">👎</span>
+            <AppIcon name="thumb-down" :size="15" />
             踩 <b>{{ artwork.dislike_count }}</b>
           </button>
           <button class="btn" :class="{ on: artwork.favorited }" :disabled="busyFav" @click="toggleFavorite">
-            {{ artwork.favorited ? '★ 已收藏' : '☆ 收藏' }} <b>{{ artwork.favorite_count }}</b>
+            <AppIcon name="star" :size="15" :filled="artwork.favorited" />
+            {{ artwork.favorited ? '已收藏' : '收藏' }} <b>{{ artwork.favorite_count }}</b>
           </button>
-          <button class="btn btn-ghost" @click="showShare = true">分享</button>
+          <button class="btn btn-ghost" @click="showShare = true">
+            <AppIcon name="share" :size="15" />分享
+          </button>
         </div>
         <div class="vote-quota">
           今日剩余：赞 <b>{{ artwork.like_remaining }}</b> 次 · 踩
@@ -301,11 +307,6 @@ function fmt(ts: number): string {
           <button class="btn btn-sm btn-primary" @click="router.push(`/studio?id=${artwork.id}`)">重新编辑</button>
           <button class="btn btn-sm" @click="router.push('/studio')">再画一幅</button>
           <button class="btn btn-sm" @click="router.push('/mine')">我的作品</button>
-        </div>
-
-        <div class="spec">
-          <div class="row"><span class="k">状态</span><span class="v">{{ artwork.status === 'published' ? '已发布' : artwork.status === 'draft' ? '草稿' : '已下架' }}</span></div>
-          <div class="row"><span class="k">发布</span><span class="v">{{ fmt(artwork.created_at) }}</span></div>
         </div>
       </aside>
     </div>
@@ -363,7 +364,7 @@ function fmt(ts: number): string {
       <div class="modal-card">
         <h3>分享作品</h3>
         <div class="field">
-          <label>作品链接（仅注册用户可打开）</label>
+          <label>作品链接</label>
           <input :value="shareUrl" readonly @focus="($event.target as HTMLInputElement).select()" />
         </div>
         <div class="modal-actions">
@@ -379,17 +380,6 @@ function fmt(ts: number): string {
 .detail-view { padding: 20px 28px 70px; }
 
 .back { margin-bottom: 14px; }
-
-.panel {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: rgba(242, 239, 232, 0.02);
-  padding: 44px 32px;
-  text-align: center;
-}
-.panel .ico { font-size: 38px; margin-bottom: 12px; }
-.panel h1 { font-size: 22px; margin-bottom: 8px; }
-.panel .muted { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
 
 .detail {
   display: grid;
@@ -428,6 +418,11 @@ function fmt(ts: number): string {
   width: 26px; height: 26px; border-radius: 50%;
   background: linear-gradient(135deg, var(--accent2), var(--accent));
   flex: none;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -438,20 +433,12 @@ function fmt(ts: number): string {
   border-color: rgba(160, 170, 190, 0.45);
   color: #e8e6e0;
 }
-.btn.on { border-color: rgba(216, 176, 106, 0.5); color: var(--gold); background: rgba(216, 176, 106, 0.1); }
-.heart { font-size: 15px; }
-.thumb { font-size: 14px; }
+.btn.on { border-color: rgba(201, 168, 106, 0.5); color: var(--gold); background: rgba(201, 168, 106, 0.1); }
 
 .vote-quota { color: var(--muted); font-size: 12px; margin-top: -10px; }
 .vote-quota b { color: var(--ink-2); font-weight: 700; }
 
 .owner-actions { display: flex; gap: 8px; }
-
-.spec { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; font-size: 13px; }
-.spec .row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.spec .row:last-child { border-bottom: none; }
-.spec .k { color: var(--muted); }
-.spec .v { color: var(--ink-2); }
 
 @media (max-width: 900px) {
   .detail { grid-template-columns: 1fr; gap: 22px; }
@@ -483,7 +470,7 @@ function fmt(ts: number): string {
 
 .comment-input {
   width: 100%;
-  background: rgba(242, 239, 232, 0.04);
+  background: var(--input-bg);
   border: 1px solid var(--line);
   border-radius: 12px;
   color: var(--ink);
@@ -498,7 +485,7 @@ function fmt(ts: number): string {
 
 .comment-input:focus {
   border-color: rgba(232, 115, 74, 0.5);
-  background: rgba(242, 239, 232, 0.06);
+  background: var(--input-bg-focus);
 }
 
 .form-foot {
@@ -572,7 +559,7 @@ function fmt(ts: number): string {
   font-size: 12px;
   padding: 2px 4px;
 }
-.del-btn:hover { color: #ff9b8a; }
+.del-btn:hover { color: var(--danger-fg); }
 
 .comment-body {
   font-size: 14px;

@@ -98,12 +98,16 @@ onMounted(load);
 
 <template>
   <div>
-    <div class="toolbar">
-      <h2 class="title">待审核队列</h2>
-      <span class="count">共 {{ items.length }} 个</span>
-      <span class="spacer"></span>
-      <button class="btn btn-sm" :disabled="loading" @click="load">刷新</button>
-    </div>
+    <header class="page-head admin-head">
+      <div>
+        <span class="eyebrow">管理后台</span>
+        <h1>待审核</h1>
+        <p class="sub">共 {{ items.length }} 个申请</p>
+      </div>
+      <div class="side">
+        <button class="btn btn-sm" :disabled="loading" @click="load">刷新</button>
+      </div>
+    </header>
 
     <div v-if="error" class="alert error">{{ error }}</div>
     <div v-else-if="loading" class="alert">加载中…</div>
@@ -169,16 +173,6 @@ onMounted(load);
 </template>
 
 <style scoped>
-.title {
-  font-size: 20px;
-  font-weight: 800;
-}
-
-.count {
-  font-size: 13px;
-  color: var(--muted);
-}
-
 .review-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -189,7 +183,7 @@ onMounted(load);
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 16px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--panel-soft);
   display: flex;
   flex-direction: column;
   gap: 6px;

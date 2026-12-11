@@ -30,6 +30,7 @@ import { api, HttpError } from '@/api/client';
 import { authState } from '@/state/auth';
 import { openAuth } from '@/ui/authModal';
 import { toast } from '@/ui/toast';
+import AppIcon from '@/components/AppIcon.vue';
 
 interface ZooItem {
   id: number;
@@ -1324,7 +1325,7 @@ onBeforeUnmount(() => {
           }"
           :data-zoo-id="c.id"
           :style="{ width: `${c.w}px`, height: `${c.h}px` }"
-          :title="`${c.title} · @${c.author} · ♥${c.likeCount} · 👎${c.dislikeCount}${c.blessed ? ' · 圣盾保护中' : ''}${c.isFollower ? ' · 王的跟班' : ''}${c.followerGlow ? ' · 金光中' : ''}`"
+          :title="`${c.title} · @${c.author} · 赞 ${c.likeCount} · 踩 ${c.dislikeCount}${c.blessed ? ' · 圣盾保护中' : ''}${c.isFollower ? ' · 王的跟班' : ''}${c.followerGlow ? ' · 金光中' : ''}`"
         >
           <!-- 王者光环 -->
           <span v-if="c.isKing" class="king-glow" aria-hidden="true"></span>
@@ -1443,9 +1444,12 @@ onBeforeUnmount(() => {
         :style="{ transform: `translate3d(${wandX}px, ${wandY}px, 0)` }"
         aria-hidden="true"
       >
-        <span class="wand-glyph">{{
-          castMode === 'bless' ? '🪄' : castMode === 'follow' ? '🛎️' : '✨'
-        }}</span>
+        <span class="wand-glyph">
+          <AppIcon
+            :name="castMode === 'bless' ? 'wand' : castMode === 'follow' ? 'bell' : 'sparkle'"
+            :size="40"
+          />
+        </span>
       </span>
 
       <div class="zoo-floor" aria-hidden="true"></div>
@@ -1460,7 +1464,7 @@ onBeforeUnmount(() => {
           :disabled="castBusy"
           @click="toggleCastMode('bless')"
         >
-          <span class="tool-icon" aria-hidden="true">🪄</span>
+          <AppIcon name="wand" :size="16" />
           <span class="tool-label">王的祝福</span>
           <span v-if="isActiveUser" class="tool-count">{{ blessRemaining }}</span>
         </button>
@@ -1470,7 +1474,7 @@ onBeforeUnmount(() => {
           :disabled="castBusy"
           @click="toggleCastMode('follow')"
         >
-          <span class="tool-icon" aria-hidden="true">🛎️</span>
+          <AppIcon name="bell" :size="16" />
           <span class="tool-label">王的跟班</span>
           <span v-if="isActiveUser" class="tool-count">{{ followRemaining }}</span>
         </button>
@@ -1480,17 +1484,17 @@ onBeforeUnmount(() => {
           :disabled="castBusy"
           @click="toggleCastMode('dispel')"
         >
-          <span class="tool-icon" aria-hidden="true">✨</span>
+          <AppIcon name="sparkle" :size="16" />
           <span class="tool-label">驱散</span>
           <span v-if="isActiveUser" class="tool-count">{{ dispelRemaining }}</span>
         </button>
       </div>
       <p class="zoo-tip">
-        <template v-if="castMode === 'bless'">法杖已就绪：点击一只涂鸦，施加 20 小时圣盾（Esc 取消）</template>
-        <template v-else-if="castMode === 'follow'">跟班模式：点击一只涂鸦，让它主动去找王贴贴（Esc 取消）</template>
-        <template v-else-if="castMode === 'dispel'">驱散模式：点击带圣盾或侍从铃铛的涂鸦，两种效果会一起驱散（Esc 取消）</template>
-        <template v-else-if="!isActiveUser">登录后可施放「王的祝福」、设置跟班或驱散祝福</template>
-        <template v-else>每人每天可祝福 / 跟班 / 驱散各 3 次 · 圣盾与跟班持续 20 小时</template>
+        <template v-if="castMode === 'bless'">点击一只涂鸦施加 20 小时圣盾（Esc 取消）</template>
+        <template v-else-if="castMode === 'follow'">点击一只涂鸦，让它去找王贴贴（Esc 取消）</template>
+        <template v-else-if="castMode === 'dispel'">点击带圣盾或铃铛的涂鸦（Esc 取消）</template>
+        <template v-else-if="!isActiveUser">登录后可互动</template>
+        <template v-else>每日各 3 次</template>
       </p>
     </div>
   </section>
@@ -1524,6 +1528,42 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 
+/* 亮色主题：动物园切换为白天场景 */
+html[data-theme='light'] .zoo-board {
+  background-color: #e9edf3;
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(176, 208, 236, 0.36) 0%,
+      rgba(196, 220, 241, 0.14) 46%,
+      rgba(255, 246, 226, 0.1) 62%,
+      rgba(255, 238, 206, 0.2) 100%
+    ),
+    url('/zoo-bg-light.webp');
+  border-color: rgba(36, 31, 25, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+html[data-theme='light'] .zoo-placeholder {
+  background: rgba(255, 253, 248, 0.86);
+  border-color: var(--line-strong);
+}
+
+html[data-theme='light'] .creature-art {
+  filter:
+    drop-shadow(0 0 1px rgba(36, 31, 25, 0.32))
+    drop-shadow(0 6px 12px rgba(60, 45, 25, 0.18));
+}
+
+html[data-theme='light'] .zoo-floor {
+  background: linear-gradient(180deg, transparent, rgba(120, 100, 60, 0.06));
+  border-top-color: rgba(36, 31, 25, 0.1);
+}
+
+html[data-theme='light'] .wand-cursor { color: #8a6516; }
+html[data-theme='light'] .wand-cursor.dispel { color: #2c628f; }
+html[data-theme='light'] .wand-cursor.follow { color: #9a4a1c; }
+
 /* 施法模式下隐藏系统鼠标，改用跟随的法杖 */
 .zoo-board.casting,
 .zoo-board.casting .creature-hit {
@@ -1535,13 +1575,13 @@ onBeforeUnmount(() => {
   left: 0;
   top: 0;
   z-index: 30;
-  margin: -14px 0 0 -14px;
-  font-size: 48px;
+  margin: -20px 0 0 -20px;
+  color: #ffe8a8;
   line-height: 1;
   pointer-events: none;
   filter:
-    drop-shadow(0 0 10px rgba(255, 230, 140, 1))
-    drop-shadow(0 0 22px rgba(255, 190, 40, 0.55))
+    drop-shadow(0 0 10px rgba(255, 230, 140, 0.9))
+    drop-shadow(0 0 22px rgba(255, 190, 40, 0.45))
     drop-shadow(0 4px 8px rgba(0, 0, 0, 0.65));
   will-change: transform;
 }
@@ -1572,9 +1612,10 @@ onBeforeUnmount(() => {
 }
 
 .wand-cursor.dispel {
+  color: #cfe9ff;
   filter:
-    drop-shadow(0 0 10px rgba(170, 225, 255, 1))
-    drop-shadow(0 0 22px rgba(100, 175, 255, 0.6))
+    drop-shadow(0 0 10px rgba(170, 225, 255, 0.9))
+    drop-shadow(0 0 22px rgba(100, 175, 255, 0.5))
     drop-shadow(0 4px 8px rgba(0, 0, 0, 0.65));
 }
 
@@ -1593,9 +1634,10 @@ onBeforeUnmount(() => {
 
 /* 跟班模式：暖金色铃铛 */
 .wand-cursor.follow {
+  color: #ffe0bd;
   filter:
-    drop-shadow(0 0 10px rgba(255, 226, 140, 1))
-    drop-shadow(0 0 22px rgba(255, 150, 110, 0.5))
+    drop-shadow(0 0 10px rgba(255, 226, 140, 0.9))
+    drop-shadow(0 0 22px rgba(255, 150, 110, 0.45))
     drop-shadow(0 4px 8px rgba(0, 0, 0, 0.65));
 }
 
@@ -2250,7 +2292,7 @@ onBeforeUnmount(() => {
   padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: rgba(12, 10, 16, 0.55);
+  background: var(--panel);
   backdrop-filter: blur(8px);
 }
 
@@ -2268,7 +2310,7 @@ onBeforeUnmount(() => {
   padding: 8px 12px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: rgba(242, 239, 232, 0.04);
+  background: var(--chip-bg);
   color: var(--ink-2);
   font-family: inherit;
   font-size: 13px;
@@ -2286,7 +2328,7 @@ onBeforeUnmount(() => {
 .zoo-tool.active {
   border-color: rgba(255, 215, 110, 0.75);
   background: rgba(255, 205, 80, 0.14);
-  color: #ffe8a8;
+  color: var(--bless-fg);
   box-shadow:
     0 0 16px rgba(255, 190, 50, 0.25),
     inset 0 0 10px rgba(255, 220, 120, 0.08);
@@ -2295,7 +2337,7 @@ onBeforeUnmount(() => {
 .zoo-tool.follow.active {
   border-color: rgba(255, 196, 130, 0.75);
   background: rgba(255, 170, 90, 0.14);
-  color: #ffe0bd;
+  color: var(--follow-fg);
   box-shadow:
     0 0 16px rgba(255, 160, 80, 0.25),
     inset 0 0 10px rgba(255, 200, 130, 0.08);
@@ -2304,7 +2346,7 @@ onBeforeUnmount(() => {
 .zoo-tool.dispel.active {
   border-color: rgba(150, 205, 255, 0.7);
   background: rgba(120, 180, 255, 0.14);
-  color: #cfe9ff;
+  color: var(--dispel-fg);
   box-shadow:
     0 0 16px rgba(120, 180, 255, 0.25),
     inset 0 0 10px rgba(150, 205, 255, 0.08);
@@ -2315,11 +2357,6 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
-.tool-icon {
-  font-size: 16px;
-  line-height: 1;
-}
-
 .tool-count {
   display: grid;
   place-items: center;
@@ -2327,7 +2364,7 @@ onBeforeUnmount(() => {
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(242, 239, 232, 0.1);
+  background: var(--chip-bg);
   color: var(--ink-2);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -2335,17 +2372,17 @@ onBeforeUnmount(() => {
 
 .zoo-tool.active .tool-count {
   background: rgba(255, 220, 120, 0.2);
-  color: #ffe8a8;
+  color: var(--bless-fg);
 }
 
 .zoo-tool.follow.active .tool-count {
   background: rgba(255, 190, 120, 0.2);
-  color: #ffe0bd;
+  color: var(--follow-fg);
 }
 
 .zoo-tool.dispel.active .tool-count {
   background: rgba(150, 205, 255, 0.2);
-  color: #cfe9ff;
+  color: var(--dispel-fg);
 }
 
 .zoo-tip {

@@ -3,6 +3,8 @@ import { RouterLink, useRouter } from 'vue-router';
 import { authState, logout, isAdmin } from '@/state/auth';
 import { openAuth } from '@/ui/authModal';
 import { toast } from '@/ui/toast';
+import AppIcon from '@/components/AppIcon.vue';
+import ThemeToggle from '@/components/ThemeToggle.vue';
 
 defineProps<{ booting?: boolean }>();
 
@@ -32,6 +34,7 @@ async function handleLogout(): Promise<void> {
     </nav>
 
     <div class="nav-right">
+      <ThemeToggle />
       <template v-if="booting">
         <span class="muted-sm">…</span>
       </template>
@@ -53,10 +56,10 @@ async function handleLogout(): Promise<void> {
   </header>
 
   <nav class="mobile-tabbar">
-    <RouterLink to="/" exact-active-class="on"><span class="ico">▦</span>作品</RouterLink>
-    <RouterLink to="/studio" active-class="on"><span class="ico">✎</span>创作</RouterLink>
-    <RouterLink v-if="authState.user" to="/mine" active-class="on"><span class="ico">☰</span>我的</RouterLink>
-    <a v-else @click="openAuth('login')"><span class="ico">☰</span>我的</a>
+    <RouterLink to="/" exact-active-class="on"><AppIcon name="grid" :size="17" />作品</RouterLink>
+    <RouterLink to="/studio" active-class="on"><AppIcon name="pen" :size="17" />创作</RouterLink>
+    <RouterLink v-if="authState.user" to="/mine" active-class="on"><AppIcon name="user" :size="17" />我的</RouterLink>
+    <a v-else @click="openAuth('login')"><AppIcon name="user" :size="17" />我的</a>
   </nav>
 </template>
 
@@ -71,7 +74,7 @@ async function handleLogout(): Promise<void> {
   justify-content: space-between;
   gap: 24px;
   padding: 0 28px;
-  background: rgba(10, 9, 13, 0.82);
+  background: var(--topbar-bg);
   backdrop-filter: blur(18px) saturate(140%);
   border-bottom: 1px solid var(--line);
 }
@@ -87,8 +90,8 @@ async function handleLogout(): Promise<void> {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: linear-gradient(135deg, var(--accent), #c94f2b 60%, var(--accent2));
-  box-shadow: 0 0 18px rgba(232, 115, 74, 0.45);
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  box-shadow: 0 0 16px rgba(232, 115, 74, 0.3);
   flex: none;
 }
 
@@ -99,13 +102,13 @@ async function handleLogout(): Promise<void> {
 .nav { display: flex; align-items: center; gap: 4px; }
 .nav a {
   padding: 7px 14px;
-  border-radius: 999px;
+  border-radius: 8px;
   font-size: 14px;
   color: var(--muted);
   transition: 0.18s;
 }
 .nav a:hover { color: var(--ink); background: var(--glass); }
-.nav a.on { color: var(--ink); background: rgba(242, 239, 232, 0.07); }
+.nav a.on { color: var(--ink); background: var(--chip-bg); }
 
 .nav-right { display: flex; align-items: center; gap: 10px; }
 .who {

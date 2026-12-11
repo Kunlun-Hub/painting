@@ -52,9 +52,14 @@ onMounted(load);
 
 <template>
   <div>
+    <header class="page-head admin-head">
+      <div>
+        <span class="eyebrow">管理后台</span>
+        <h1>审计日志</h1>
+      </div>
+    </header>
+
     <div class="toolbar">
-      <h2 class="title">审计日志</h2>
-      <span class="spacer"></span>
       <input v-model="action" type="search" placeholder="按动作筛选，如 admin.user" @keyup.enter="search" />
       <button class="btn btn-sm" @click="search">筛选</button>
     </div>
@@ -99,16 +104,6 @@ onMounted(load);
 </template>
 
 <style scoped>
-.title {
-  font-size: 20px;
-  font-weight: 800;
-}
-code {
-  background: rgba(255, 255, 255, 0.06);
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 12px;
-}
 .detail {
   max-width: 260px;
   overflow: hidden;

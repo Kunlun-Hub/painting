@@ -121,9 +121,14 @@ onMounted(load);
 
 <template>
   <div>
+    <header class="page-head admin-head">
+      <div>
+        <span class="eyebrow">管理后台</span>
+        <h1>用户管理</h1>
+      </div>
+    </header>
+
     <div class="toolbar">
-      <h2 class="title">用户管理</h2>
-      <span class="spacer"></span>
       <select v-model="status" @change="search">
         <option value="">全部状态</option>
         <option value="pending">待审核</option>
@@ -242,10 +247,6 @@ onMounted(load);
 </template>
 
 <style scoped>
-.title {
-  font-size: 20px;
-  font-weight: 800;
-}
 .note {
   max-width: 220px;
   overflow: hidden;
