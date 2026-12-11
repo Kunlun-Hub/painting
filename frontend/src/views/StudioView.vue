@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   useCanvasEditor,
@@ -11,6 +11,7 @@ import {
 import { api, HttpError } from '@/api/client';
 import { authState } from '@/state/auth';
 import { toast } from '@/ui/toast';
+import { vRangeFill } from '@/ui/rangeFill';
 import AppIcon from '@/components/AppIcon.vue';
 import ThemeToggle from '@/components/ThemeToggle.vue';
 
@@ -27,11 +28,21 @@ const editingId = computed(() => {
 
 const brushEl = ref<HTMLCanvasElement | null>(null);
 const textEl = ref<HTMLCanvasElement | null>(null);
+const stageEl = ref<HTMLElement | null>(null);
+const viewportEl = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 
+// 视口固定，只缩放内部画布：pan 为画布相对视口中心的平移
 const zoom = ref(1);
+const pan = reactive({ x: 0, y: 0 });
+const isPanning = ref(false);
+const spaceHeld = ref(false);
+let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
 let pinchStart = 0;
 let pinchZoom = 1;
+let pinchMidX = 0;
+let pinchMidY = 0;
 
 const artworkId = ref<number | null>(null);
 const title = ref('未命名作品');
@@ -109,26 +120,164 @@ function applyCustom(): void {
 }
 
 /**
- * 画布最大显示宽度：竖版时按可用高度反推，避免超出舞台。
- * 依赖 viewportTick，窗口尺寸变化时会重新计算。
+ * 画布在 100% 时的基准尺寸：视口可用区域内等比缩放后的「适应窗口」大小。
+ * 依赖 viewportTick，窗口或容器尺寸变化时重新计算。
  */
 const viewportTick = ref(0);
+/** 视口左右/上下内边距之和（各 18px） */
+const VIEW_PADDING = 36;
 
-const canvasMaxWidth = computed(() => {
+const canvasFitWidth = computed(() => {
   void viewportTick.value;
-  // 移动端画布占满宽度即可，高度靠 aspect-ratio 自适应
-  if (window.innerWidth <= 700) return '100%';
   const ratio = editor.doc.width / editor.doc.height;
-  const stageHeight = Math.max(320, window.innerHeight - 190);
-  const byHeight = stageHeight * ratio;
-  return `${Math.min(980, byHeight)}px`;
+  const vp = viewportEl.value;
+  const availW = Math.max(160, (vp?.clientWidth ?? window.innerWidth - 380) - VIEW_PADDING);
+  const availH = Math.max(160, (vp?.clientHeight ?? window.innerHeight - 120) - VIEW_PADDING);
+  return Math.min(availW, availH * ratio);
 });
+
+const canvasFitHeight = computed(() => {
+  const ratio = editor.doc.width / editor.doc.height;
+  return canvasFitWidth.value / ratio;
+});
+
+/** 把平移量限制在「放大后超出视口的部分」以内，保证画布不会被拖出视野 */
+function clampPan(): void {
+  const vp = viewportEl.value;
+  if (!vp) {
+    pan.x = 0;
+    pan.y = 0;
+    return;
+  }
+  const availW = Math.max(0, vp.clientWidth - VIEW_PADDING);
+  const availH = Math.max(0, vp.clientHeight - VIEW_PADDING);
+  const maxX = Math.max(0, (canvasFitWidth.value * zoom.value - availW) / 2);
+  const maxY = Math.max(0, (canvasFitHeight.value * zoom.value - availH) / 2);
+  pan.x = Math.min(maxX, Math.max(-maxX, pan.x));
+  pan.y = Math.min(maxY, Math.max(-maxY, pan.y));
+}
+
+function setZoom(next: number): void {
+  const clamped = Math.min(3, Math.max(0.4, next));
+  const prev = zoom.value;
+  if (clamped === prev) return;
+  // 以视口中心为锚点缩放：平移量按比例伸缩，画面中心保持稳定
+  const k = clamped / prev;
+  pan.x *= k;
+  pan.y *= k;
+  zoom.value = clamped;
+  clampPan();
+}
+
+/** 以某个屏幕点为锚点缩放（滚轮在指针处缩放，类似 PS） */
+function zoomAt(next: number, clientX: number, clientY: number): void {
+  const clamped = Math.min(3, Math.max(0.4, next));
+  const prev = zoom.value;
+  if (clamped === prev) return;
+  const vp = viewportEl.value;
+  if (vp) {
+    const rect = vp.getBoundingClientRect();
+    const cx = clientX - (rect.left + rect.width / 2);
+    const cy = clientY - (rect.top + rect.height / 2);
+    const k = clamped / prev;
+    pan.x = cx - (cx - pan.x) * k;
+    pan.y = cy - (cy - pan.y) * k;
+  }
+  zoom.value = clamped;
+  clampPan();
+}
+function zoomIn(): void {
+  setZoom(zoom.value + 0.15);
+}
+function zoomOut(): void {
+  setZoom(zoom.value - 0.15);
+}
+function onZoomInput(event: Event): void {
+  setZoom(Number((event.target as HTMLInputElement).value));
+}
+/** 适应窗口：回到 100% 并居中 */
+function resetView(): void {
+  zoom.value = 1;
+  pan.x = 0;
+  pan.y = 0;
+}
+
+// ---------- 画布平移（空格 + 拖动 / 中键 / 滚轮 / 双指） ----------
+function onViewportPointerDown(event: PointerEvent): void {
+  if (event.button !== 1 && !spaceHeld.value) return;
+  event.preventDefault();
+  isPanning.value = true;
+  panStart = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  cursor.visible = false;
+}
+
+function onViewportPointerMove(event: PointerEvent): void {
+  if (!isPanning.value) return;
+  pan.x = panStart.panX + (event.clientX - panStart.x);
+  pan.y = panStart.panY + (event.clientY - panStart.y);
+  clampPan();
+}
+
+function onViewportPointerUp(event: PointerEvent): void {
+  if (!isPanning.value) return;
+  isPanning.value = false;
+  const el = event.currentTarget as HTMLElement;
+  if (el.hasPointerCapture?.(event.pointerId)) el.releasePointerCapture(event.pointerId);
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  );
+}
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (event.code !== 'Space' || spaceHeld.value || isTypingTarget(event.target)) return;
+  spaceHeld.value = true;
+  cursor.visible = false;
+  event.preventDefault();
+}
+function onKeyUp(event: KeyboardEvent): void {
+  if (event.code === 'Space') spaceHeld.value = false;
+}
+function onWindowBlur(): void {
+  spaceHeld.value = false;
+  isPanning.value = false;
+}
 
 function onResize(): void {
   viewportTick.value += 1;
+  // 视口尺寸变化后重新裁剪平移范围
+  requestAnimationFrame(() => clampPan());
 }
-onMounted(() => window.addEventListener('resize', onResize));
-onBeforeUnmount(() => window.removeEventListener('resize', onResize));
+onMounted(() => {
+  window.addEventListener('resize', onResize);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onWindowBlur);
+  // 首帧完成布局后再按视口真实尺寸计算一次画布基准尺寸
+  requestAnimationFrame(() => {
+    viewportTick.value += 1;
+    clampPan();
+  });
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize);
+  window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('keyup', onKeyUp);
+  window.removeEventListener('blur', onWindowBlur);
+});
+
+// 文档尺寸变化（切换比例/裁剪）后，重新约束平移
+watch(canvasFitWidth, () => {
+  void nextTick(clampPan);
+});
 
 // ---------- 笔触大小提示圈 ----------
 
@@ -161,6 +310,11 @@ const previewDiameter = computed(() =>
 let cursorScale = 1;
 
 function updateBrushCursor(event: PointerEvent): void {
+  // 平移模式下不显示笔触圈
+  if (spaceHeld.value || isPanning.value) {
+    cursor.visible = false;
+    return;
+  }
   const tool = editor.editor.tool;
   if (tool !== 'brush' && tool !== 'eraser') {
     cursor.visible = false;
@@ -261,6 +415,8 @@ function syncCanvases(): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  // 空格/中键用于平移画布，不进入绘制
+  if (spaceHeld.value || event.button === 1) return;
   updateBrushCursor(event);
   const canvas = event.currentTarget as HTMLCanvasElement;
   canvas.setPointerCapture(event.pointerId);
@@ -278,6 +434,7 @@ function onPointerUp(): void {
 
 /** 文字层上的指针事件：主要负责选中与拖拽 */
 function onTextPointerDown(event: PointerEvent): void {
+  if (spaceHeld.value || event.button === 1) return;
   updateBrushCursor(event);
   const canvas = event.currentTarget as HTMLCanvasElement;
   canvas.setPointerCapture(event.pointerId);
@@ -299,24 +456,28 @@ function onCanvasClick(event: MouseEvent): void {
   toast('已插入文字，「移动」可拖拽');
 }
 
-// 双指缩放
+// 双指缩放 + 双指平移
 function onTouchStart(event: TouchEvent): void {
   if (event.touches.length === 2) {
-    pinchStart = Math.hypot(
-      event.touches[0].clientX - event.touches[1].clientX,
-      event.touches[0].clientY - event.touches[1].clientY,
-    );
+    const [a, b] = [event.touches[0], event.touches[1]];
+    pinchStart = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
     pinchZoom = zoom.value;
+    pinchMidX = (a.clientX + b.clientX) / 2;
+    pinchMidY = (a.clientY + b.clientY) / 2;
   }
 }
 
 function onTouchMove(event: TouchEvent): void {
   if (event.touches.length !== 2 || !pinchStart) return;
-  const distance = Math.hypot(
-    event.touches[0].clientX - event.touches[1].clientX,
-    event.touches[0].clientY - event.touches[1].clientY,
-  );
-  zoom.value = Math.min(3, Math.max(0.4, (pinchZoom * distance) / pinchStart));
+  const [a, b] = [event.touches[0], event.touches[1]];
+  const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  const midX = (a.clientX + b.clientX) / 2;
+  const midY = (a.clientY + b.clientY) / 2;
+  setZoom((pinchZoom * distance) / pinchStart);
+  // setZoom 已按比例伸缩平移量，这里再叠加双指中点的位移
+  pan.x += midX - pinchMidX;
+  pan.y += midY - pinchMidY;
+  clampPan();
   event.preventDefault();
 }
 
@@ -325,9 +486,19 @@ function onTouchEnd(): void {
 }
 
 function onWheel(event: WheelEvent): void {
-  if (!event.ctrlKey && !event.metaKey) return;
+  // 滚轮直接缩放（以指针为锚点，类似在线 PS）；
+  // Shift + 滚轮在放大后用于平移，方便触控板用户。
+  if (event.shiftKey) {
+    if (zoom.value <= 1) return;
+    event.preventDefault();
+    pan.x -= event.deltaX || event.deltaY;
+    clampPan();
+    return;
+  }
   event.preventDefault();
-  zoom.value = Math.min(3, Math.max(0.4, zoom.value - event.deltaY * 0.001));
+  // deltaMode: 0=像素 1=行 2=页，行模式下换算成更小的步进
+  const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+  zoomAt(zoom.value * Math.exp(-delta * 0.0015), event.clientX, event.clientY);
 }
 
 // 图片上传
@@ -576,73 +747,77 @@ watch(title, () => {
         </button>
       </aside>
 
-      <!-- 画布 -->
-      <section class="stage-area" @wheel="onWheel">
-        <div class="canvas-wrap" :style="{ maxWidth: canvasMaxWidth }">
-          <div
-            class="canvas-shell"
-            :style="{
-              transform: `scale(${zoom})`,
-              aspectRatio: `${editor.doc.width} / ${editor.doc.height}`,
-            }"
-          >
-            <canvas
-              ref="brushEl"
-              class="layer"
-              @pointerdown="onPointerDown"
-              @pointermove="onPointerMove"
-              @pointerup="onPointerUp"
-              @pointerleave="hideBrushCursor"
-              @pointercancel="onPointerUp"
-              @touchstart="onTouchStart"
-              @touchmove="onTouchMove"
-              @touchend="onTouchEnd"
-            ></canvas>
-            <canvas
-              ref="textEl"
-              class="layer text-layer"
-              :class="{
-                active: editor.editor.tool === 'text' || editor.editor.tool === 'move',
-                moving: editor.editor.tool === 'move',
-              }"
-              @pointerdown="onTextPointerDown"
-              @pointermove="onTextPointerMove"
-              @pointerup="onPointerUp"
-              @pointerleave="hideBrushCursor"
-              @pointercancel="onPointerUp"
-              @click="onCanvasClick"
-            ></canvas>
-            <!-- 参考线覆盖层 -->
-            <div v-if="editor.editor.showGuides" class="guides">
-              <span class="g v" style="left: 33.333%"></span>
-              <span class="g v" style="left: 66.666%"></span>
-              <span class="g h" style="top: 33.333%"></span>
-              <span class="g h" style="top: 66.666%"></span>
-              <span class="g v center"></span>
-              <span class="g h center-h"></span>
-            </div>
-            <!-- 笔触大小提示圈（跟随指针） -->
-            <span
-              v-if="cursor.visible"
-              class="brush-cursor"
-              :class="{ eraser: editor.editor.tool === 'eraser' }"
+      <!-- 画布：视口固定，内部画布缩放 + 平移 -->
+      <section ref="stageEl" class="stage-area">
+        <div
+          ref="viewportEl"
+          class="canvas-viewport"
+          :class="{ pannable: zoom > 1 || spaceHeld, panning: isPanning, space: spaceHeld }"
+          @wheel="onWheel"
+          @pointerdown="onViewportPointerDown"
+          @pointermove="onViewportPointerMove"
+          @pointerup="onViewportPointerUp"
+          @pointercancel="onViewportPointerUp"
+        >
+          <div class="canvas-pan" :style="{ transform: `translate(${pan.x}px, ${pan.y}px)` }">
+            <div
+              class="canvas-shell"
               :style="{
-                left: `${cursor.x}px`,
-                top: `${cursor.y}px`,
-                width: `${cursor.size}px`,
-                height: `${cursor.size}px`,
+                width: `${canvasFitWidth}px`,
+                aspectRatio: `${editor.doc.width} / ${editor.doc.height}`,
+                transform: `scale(${zoom})`,
               }"
-            ></span>
+            >
+              <canvas
+                ref="brushEl"
+                class="layer"
+                @pointerdown="onPointerDown"
+                @pointermove="onPointerMove"
+                @pointerup="onPointerUp"
+                @pointerleave="hideBrushCursor"
+                @pointercancel="onPointerUp"
+                @touchstart="onTouchStart"
+                @touchmove="onTouchMove"
+                @touchend="onTouchEnd"
+              ></canvas>
+              <canvas
+                ref="textEl"
+                class="layer text-layer"
+                :class="{
+                  active: editor.editor.tool === 'text' || editor.editor.tool === 'move',
+                  moving: editor.editor.tool === 'move',
+                }"
+                @pointerdown="onTextPointerDown"
+                @pointermove="onTextPointerMove"
+                @pointerup="onPointerUp"
+                @pointerleave="hideBrushCursor"
+                @pointercancel="onPointerUp"
+                @click="onCanvasClick"
+              ></canvas>
+              <!-- 参考线覆盖层 -->
+              <div v-if="editor.editor.showGuides" class="guides">
+                <span class="g v" style="left: 33.333%"></span>
+                <span class="g v" style="left: 66.666%"></span>
+                <span class="g h" style="top: 33.333%"></span>
+                <span class="g h" style="top: 66.666%"></span>
+                <span class="g v center"></span>
+                <span class="g h center-h"></span>
+              </div>
+              <!-- 笔触大小提示圈（跟随指针） -->
+              <span
+                v-if="cursor.visible"
+                class="brush-cursor"
+                :class="{ eraser: editor.editor.tool === 'eraser' }"
+                :style="{
+                  left: `${cursor.x}px`,
+                  top: `${cursor.y}px`,
+                  width: `${cursor.size}px`,
+                  height: `${cursor.size}px`,
+                }"
+              ></span>
+            </div>
           </div>
-        </div>
-        <div class="zoombar">
-          <button class="btn btn-sm" aria-label="缩小" @click="zoom = Math.max(0.4, zoom - 0.15)">
-            <AppIcon name="minus" :size="14" />
-          </button>
-          <span>{{ Math.round(zoom * 100) }}%</span>
-          <button class="btn btn-sm" aria-label="放大" @click="zoom = Math.min(3, zoom + 0.15)">
-            <AppIcon name="plus" :size="14" />
-          </button>
+          <div class="pan-hint">滚轮缩放 · 空格 + 拖动平移</div>
         </div>
       </section>
 
@@ -702,7 +877,7 @@ watch(title, () => {
 
           <div>
             <div class="field-label"><span>笔触</span><span class="val">{{ editor.editor.width }} px</span></div>
-            <input v-model.number="editor.editor.width" type="range" min="1" max="80" />
+            <input v-range-fill v-model.number="editor.editor.width" type="range" min="1" max="80" />
             <div class="stroke-preview">
               <span
                 class="stroke-preview-dot"
@@ -714,7 +889,7 @@ watch(title, () => {
 
           <div>
             <div class="field-label"><span>不透明度</span><span class="val">{{ Math.round(editor.editor.opacity * 100) }}%</span></div>
-            <input v-model.number="editor.editor.opacity" type="range" min="0.05" max="1" step="0.05" />
+            <input v-range-fill v-model.number="editor.editor.opacity" type="range" min="0.05" max="1" step="0.05" />
           </div>
         </template>
 
@@ -733,6 +908,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>字号</span><span class="val">{{ editor.editor.fontSize }} px</span></div>
             <input
+v-range-fill
               :value="editor.editor.fontSize"
               type="range" min="16" max="400"
               @input="editor.editor.fontSize = +($event.target as HTMLInputElement).value; editor.updateSelected({ fontSize: editor.editor.fontSize })"
@@ -742,6 +918,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>字重</span><span class="val">{{ selText?.weight ?? 800 }}</span></div>
             <input
+v-range-fill
               :value="selText?.weight ?? 800"
               type="range" min="100" max="900" step="100"
               @input="editor.updateSelected({ weight: +($event.target as HTMLInputElement).value })"
@@ -751,6 +928,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>字间距</span><span class="val">{{ editor.editor.letterSpacing }} px</span></div>
             <input
+v-range-fill
               :value="editor.editor.letterSpacing"
               type="range" min="0" max="60"
               @input="editor.editor.letterSpacing = +($event.target as HTMLInputElement).value; editor.updateSelected({ letterSpacing: editor.editor.letterSpacing })"
@@ -760,6 +938,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>行高</span><span class="val">{{ editor.editor.lineHeight.toFixed(2) }}</span></div>
             <input
+v-range-fill
               :value="editor.editor.lineHeight"
               type="range" min="0.8" max="3" step="0.05"
               @input="editor.editor.lineHeight = +($event.target as HTMLInputElement).value; editor.updateSelected({ lineHeight: editor.editor.lineHeight })"
@@ -769,6 +948,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>描边</span><span class="val">{{ editor.editor.strokeWidth }} px</span></div>
             <input
+v-range-fill
               :value="editor.editor.strokeWidth"
               type="range" min="0" max="20"
               @input="editor.editor.strokeWidth = +($event.target as HTMLInputElement).value; editor.updateSelected({ strokeWidth: editor.editor.strokeWidth })"
@@ -778,6 +958,7 @@ watch(title, () => {
           <div>
             <div class="field-label"><span>旋转</span><span class="val">{{ editor.editor.rotationDeg }}°</span></div>
             <input
+v-range-fill
               :value="editor.editor.rotationDeg"
               type="range" min="-180" max="180"
               @input="editor.editor.rotationDeg = +($event.target as HTMLInputElement).value; editor.updateSelected({ rotation: (editor.editor.rotationDeg * Math.PI) / 180 })"
@@ -809,6 +990,7 @@ watch(title, () => {
             <div>
               <div class="field-label"><span>大小</span><span class="val">{{ Math.round(selImage.width) }} px</span></div>
               <input
+v-range-fill
                 :value="selImage.width"
                 type="range" min="40" max="1600"
                 @input="(() => {
@@ -821,6 +1003,7 @@ watch(title, () => {
             <div>
               <div class="field-label"><span>旋转</span><span class="val">{{ Math.round((selImage.rotation * 180) / Math.PI) }}°</span></div>
               <input
+v-range-fill
                 :value="(selImage.rotation * 180) / Math.PI"
                 type="range" min="-180" max="180"
                 @input="editor.updateImage({ rotation: (+($event.target as HTMLInputElement).value * Math.PI) / 180 })"
@@ -829,6 +1012,7 @@ watch(title, () => {
             <div>
               <div class="field-label"><span>不透明度</span><span class="val">{{ Math.round(selImage.opacity * 100) }}%</span></div>
               <input
+v-range-fill
                 :value="selImage.opacity"
                 type="range" min="0.1" max="1" step="0.05"
                 @input="editor.updateImage({ opacity: +($event.target as HTMLInputElement).value })"
@@ -977,6 +1161,33 @@ watch(title, () => {
             </div>
           </div>
         </template>
+
+        <!-- 视图缩放：常驻在面板底部，任何标签页都能操作 -->
+        <div class="panel-zoom">
+          <div class="field-label">
+            <span>视图缩放</span>
+            <span class="val">{{ Math.round(zoom * 100) }}%</span>
+          </div>
+          <div class="zoom-row">
+            <button class="btn btn-sm zoom-step" aria-label="缩小" @click="zoomOut">
+              <AppIcon name="minus" :size="14" />
+            </button>
+            <input
+              v-range-fill
+              type="range"
+              min="0.4"
+              max="3"
+              step="0.05"
+              :value="zoom"
+              aria-label="缩放比例"
+              @input="onZoomInput"
+            />
+            <button class="btn btn-sm zoom-step" aria-label="放大" @click="zoomIn">
+              <AppIcon name="plus" :size="14" />
+            </button>
+            <button class="btn btn-sm zoom-fit" @click="resetView">适应</button>
+          </div>
+        </div>
       </aside>
     </div>
 
@@ -997,7 +1208,7 @@ watch(title, () => {
         </div>
         <div v-if="exportPreset === 'original'" class="field">
           <label>缩放 {{ exportScale.toFixed(1) }}x</label>
-          <input v-model.number="exportScale" type="range" min="1" max="2" step="0.5" />
+          <input v-range-fill v-model.number="exportScale" type="range" min="1" max="2" step="0.5" />
         </div>
         <div class="field">
           <label>格式</label>
