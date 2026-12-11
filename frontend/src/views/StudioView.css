@@ -143,6 +143,8 @@
   transform: translate(-50%, -50%);
 }
 .brush-cursor.eraser { border-style: dashed; }
+.brush-cursor.square { border-radius: 0; }
+.brush-cursor.square::after { display: none; }
 
 /* 面板底部的常驻缩放条 */
 .panel-zoom {
@@ -338,6 +340,16 @@ input[type='range']:focus-visible {
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
 }
 .stroke-preview-dot.eraser { border-style: dashed; }
+.stroke-preview-dot.square { border-radius: 0; }
+
+/* 形状笔：内置图章选择 */
+.shape-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.shape-btn {
+  height: 30px; border-radius: 8px; border: 1px solid var(--line);
+  background: transparent; color: var(--muted); font-size: 12px; padding: 0;
+}
+.shape-btn:hover { color: var(--ink); border-color: var(--line-strong); }
+.shape-btn.on { color: var(--ink); background: var(--accent-soft); border-color: rgba(232, 115, 74, 0.4); }
 
 select {
   width: 100%; background: var(--glass); border: 1px solid var(--line);

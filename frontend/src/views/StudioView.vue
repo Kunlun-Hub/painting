@@ -5,6 +5,7 @@ import {
   useCanvasEditor,
   FONT_OPTIONS,
   BRUSH_OPTIONS,
+  STAMP_SHAPES,
   BACKGROUND_OPTIONS,
   CANVAS_PRESETS,
 } from '@/composables/useCanvasEditor';
@@ -290,6 +291,7 @@ const strokeDiameter = computed(() => {
   if (editor.editor.tool === 'eraser') return Math.max(w * 2.2, 16);
   if (editor.editor.brushStyle === 'highlighter') return w * 2.2;
   if (editor.editor.brushStyle === 'marker') return w * 1.6;
+  // 方笔与形状笔：宽度就是笔迹/图章的外接尺寸
   return w;
 });
 
@@ -809,7 +811,10 @@ watch(title, () => {
               <span
                 v-if="cursor.visible"
                 class="brush-cursor"
-                :class="{ eraser: editor.editor.tool === 'eraser' }"
+                :class="{
+                  eraser: editor.editor.tool === 'eraser',
+                  square: editor.editor.tool !== 'eraser' && editor.editor.brushStyle === 'square',
+                }"
                 :style="{
                   left: `${cursor.x}px`,
                   top: `${cursor.y}px`,
@@ -862,6 +867,44 @@ watch(title, () => {
             </div>
           </div>
 
+          <!-- 形状笔：内置图章形状与参数 -->
+          <template v-if="editor.editor.brushStyle === 'stamp'">
+            <div>
+              <div class="field-label"><span>形状</span></div>
+              <div class="shape-grid">
+                <button
+                  v-for="s in STAMP_SHAPES"
+                  :key="s.key"
+                  class="shape-btn"
+                  :class="{ on: editor.editor.stampShape === s.key }"
+                  @click="editor.editor.stampShape = s.key"
+                >
+                  {{ s.label }}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="field-label"><span>间距</span><span class="val">{{ editor.editor.stampSpacing.toFixed(2) }}×</span></div>
+              <input v-range-fill v-model.number="editor.editor.stampSpacing" type="range" min="0.3" max="2.5" step="0.05" />
+            </div>
+
+            <div>
+              <div class="field-label"><span>旋转</span><span class="val">{{ Math.round(editor.editor.stampRotation) }}°</span></div>
+              <input v-range-fill v-model.number="editor.editor.stampRotation" type="range" min="0" max="360" step="1" />
+            </div>
+
+            <div>
+              <div class="field-label"><span>随机角度</span><span class="val">±{{ Math.round(editor.editor.stampJitter) }}°</span></div>
+              <input v-range-fill v-model.number="editor.editor.stampJitter" type="range" min="0" max="180" step="1" />
+            </div>
+
+            <div>
+              <div class="field-label"><span>随机大小</span><span class="val">±{{ Math.round(editor.editor.stampSizeJitter * 100) }}%</span></div>
+              <input v-range-fill v-model.number="editor.editor.stampSizeJitter" type="range" min="0" max="0.6" step="0.01" />
+            </div>
+          </template>
+
           <div>
             <div class="field-label"><span>颜色</span><span class="val">{{ editor.editor.color.toUpperCase() }}</span></div>
             <input v-model="editor.editor.color" type="color" class="color-input" />
@@ -883,7 +926,10 @@ watch(title, () => {
             <div class="stroke-preview">
               <span
                 class="stroke-preview-dot"
-                :class="{ eraser: editor.editor.tool === 'eraser' }"
+                :class="{
+                  eraser: editor.editor.tool === 'eraser',
+                  square: editor.editor.tool !== 'eraser' && editor.editor.brushStyle === 'square',
+                }"
                 :style="{ width: `${previewDiameter}px`, height: `${previewDiameter}px` }"
               ></span>
             </div>

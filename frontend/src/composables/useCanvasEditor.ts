@@ -18,6 +18,7 @@ import {
   type CanvasDoc,
   type ImageItem,
   type LayerMeta,
+  type StampShape,
   type Stroke,
   type TextItem,
   type Tool,
@@ -34,7 +35,13 @@ export function useCanvasEditor() {
     color: '#e8734a',
     width: 8,
     opacity: 1,
-    brushStyle: 'pen' as BrushStyle,
+    brushStyle: 'marker' as BrushStyle,
+    /** 形状笔刷参数 */
+    stampShape: 'circle' as StampShape,
+    stampSpacing: 0.7,
+    stampRotation: 0,
+    stampJitter: 0,
+    stampSizeJitter: 0,
     fontSize: 96,
     fontFamily: FONT_OPTIONS[0].value as string,
     rotationDeg: 0,
@@ -133,6 +140,155 @@ export function useCanvasEditor() {
     return 0.35 + 0.9 * Math.sin(Math.PI * Math.min(1, Math.max(0, t)));
   }
 
+  // ---------- 形状笔刷（内置图章） ----------
+
+  /** 固定种子的伪随机：保证预览、最终渲染、重新打开作品时图章完全一致 */
+  function hash01(n: number): number {
+    const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  }
+
+  /** 以 (0,0) 为中心、尺寸为 size 的图章路径；调用方负责填充 */
+  function traceStampShape(ctx: CanvasRenderingContext2D, shape: StampShape, size: number): void {
+    const h = size / 2;
+    ctx.beginPath();
+    switch (shape) {
+      case 'square':
+        ctx.rect(-h, -h, size, size);
+        break;
+      case 'triangle':
+        ctx.moveTo(0, -h);
+        ctx.lineTo(h * 0.95, h * 0.8);
+        ctx.lineTo(-h * 0.95, h * 0.8);
+        ctx.closePath();
+        break;
+      case 'star': {
+        const inner = h * 0.44;
+        for (let i = 0; i < 10; i += 1) {
+          const radius = i % 2 === 0 ? h : inner;
+          const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+          const x = Math.cos(angle) * radius;
+          const y = Math.sin(angle) * radius;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        break;
+      }
+      case 'heart':
+        ctx.moveTo(0, h * 0.8);
+        ctx.bezierCurveTo(-h * 1.25, h * 0.05, -h * 0.8, -h * 0.95, 0, -h * 0.35);
+        ctx.bezierCurveTo(h * 0.8, -h * 0.95, h * 1.25, h * 0.05, 0, h * 0.8);
+        break;
+      case 'leaf':
+        ctx.moveTo(0, h);
+        ctx.quadraticCurveTo(-h * 1.15, 0, 0, -h);
+        ctx.quadraticCurveTo(h * 1.15, 0, 0, h);
+        break;
+      case 'diamond':
+        ctx.moveTo(0, -h);
+        ctx.lineTo(h, 0);
+        ctx.lineTo(0, h);
+        ctx.lineTo(-h, 0);
+        ctx.closePath();
+        break;
+      case 'cross':
+        ctx.rect(-h, -h * 0.34, size, size * 0.34);
+        ctx.rect(-h * 0.34, -h, size * 0.34, size);
+        break;
+      case 'cloud': {
+        // 每个圆弧前先 moveTo，避免 Canvas 在子路径之间自动连线
+        const blob = (x: number, y: number, radius: number): void => {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+        };
+        blob(-h * 0.42, h * 0.12, h * 0.4);
+        blob(0, -h * 0.12, h * 0.5);
+        blob(h * 0.42, h * 0.12, h * 0.4);
+        ctx.rect(-h * 0.8, h * 0.12, h * 1.6, h * 0.42);
+        break;
+      }
+      case 'petal':
+        ctx.moveTo(0, h);
+        ctx.bezierCurveTo(-h, h * 0.35, -h * 0.8, -h * 0.9, 0, -h);
+        ctx.bezierCurveTo(h * 0.8, -h * 0.9, h, h * 0.35, 0, h);
+        break;
+      case 'circle':
+      default:
+        ctx.arc(0, 0, h, 0, Math.PI * 2);
+        break;
+    }
+  }
+
+  /**
+   * 沿笔画路径按固定间距盖章。
+   * fromIndex 用于实时预览的增量绘制：只补画新进入路径的那一段，
+   * 图章位置由「从笔画起点的累计距离」决定，所以增量预览与最终整笔渲染完全一致。
+   */
+  function drawStrokeStamps(
+    ctx: CanvasRenderingContext2D,
+    stroke: Stroke,
+    fromIndex: number,
+  ): void {
+    const pts = stroke.points;
+    const pointCount = pts.length / 2;
+    if (pointCount < 1) return;
+
+    const size = Math.max(1, stroke.width);
+    const step = Math.max(0.8, size * (stroke.spacing ?? 0.7));
+    const baseRot = ((stroke.stampRotation ?? 0) * Math.PI) / 180;
+    const jitterA = ((stroke.stampJitter ?? 0) * Math.PI) / 180;
+    const sizeJitter = Math.max(0, Math.min(1, stroke.stampSizeJitter ?? 0));
+    const shape = stroke.shape ?? 'circle';
+
+    ctx.globalAlpha = stroke.opacity;
+    ctx.fillStyle = stroke.color;
+
+    const stampAt = (x: number, y: number, index: number): void => {
+      const rot = baseRot + (hash01(index * 2.13 + 1) * 2 - 1) * jitterA;
+      const scale = 1 + (hash01(index * 3.71 + 7) * 2 - 1) * sizeJitter;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.scale(scale, scale);
+      traceStampShape(ctx, shape, size);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // 只点了一下：盖一枚图章
+    if (pointCount < 2) {
+      stampAt(pts[0], pts[1], 0);
+      return;
+    }
+
+    const startPt = Math.max(0, Math.floor(fromIndex / 2));
+    let distance = 0;
+    for (let i = 0; i < startPt && i < pointCount - 1; i += 1) {
+      distance += Math.hypot(pts[i * 2 + 2] - pts[i * 2], pts[i * 2 + 3] - pts[i * 2 + 1]);
+    }
+    // 从全局间距网格上的下一个落点继续，避免重复盖同一枚图章
+    let next = fromIndex === 0 ? 0 : Math.ceil((distance + 0.001) / step) * step;
+
+    let stampIndex = Math.round(next / step);
+    for (let i = startPt; i < pointCount - 1; i += 1) {
+      const x1 = pts[i * 2];
+      const y1 = pts[i * 2 + 1];
+      const x2 = pts[i * 2 + 2];
+      const y2 = pts[i * 2 + 3];
+      const segLen = Math.hypot(x2 - x1, y2 - y1);
+      if (segLen <= 0) continue;
+      const segEnd = distance + segLen;
+      while (next <= segEnd) {
+        const t = (next - distance) / segLen;
+        stampAt(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, stampIndex);
+        next += step;
+        stampIndex += 1;
+      }
+      distance = segEnd;
+    }
+  }
+
   function drawStrokeSegment(
     ctx: CanvasRenderingContext2D,
     stroke: Stroke,
@@ -164,6 +320,11 @@ export function useCanvasEditor() {
       return;
     }
 
+    if (style === 'stamp') {
+      drawStrokeStamps(ctx, stroke, fromIndex);
+      return;
+    }
+
     ctx.globalAlpha = stroke.opacity;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
@@ -175,6 +336,12 @@ export function useCanvasEditor() {
       ctx.lineWidth = stroke.width * 2.2;
     } else if (style === 'marker') {
       ctx.lineWidth = stroke.width * 1.6;
+    } else if (style === 'square') {
+      // 等宽方头：平端点、直角转角
+      ctx.lineJoin = 'miter';
+      ctx.lineCap = 'butt';
+      ctx.miterLimit = 4;
+      ctx.lineWidth = stroke.width;
     }
 
     // 逐段绘制以支持变宽
@@ -188,7 +355,7 @@ export function useCanvasEditor() {
         const total = pts.length / 2;
         const t = (i / 2) / Math.max(1, total - 1);
         ctx.lineWidth = stroke.width * brushWidthFactor(t);
-      } else if (style === 'pen') {
+      } else if (style === 'pen' || style === 'square') {
         ctx.lineWidth = stroke.width;
       }
 
@@ -198,13 +365,19 @@ export function useCanvasEditor() {
       ctx.stroke();
     }
 
-    // 单点（点击一下）画圆点
+    // 单点（点击一下）：圆笔点圆，方笔画方块
     if (pts.length === 2) {
-      const r = style === 'highlighter' ? stroke.width * 1.1 : stroke.width / 2;
-      ctx.beginPath();
-      ctx.arc(pts[0], pts[1], r, 0, Math.PI * 2);
-      ctx.fillStyle = stroke.color;
-      ctx.fill();
+      if (style === 'square') {
+        const half = stroke.width / 2;
+        ctx.fillStyle = stroke.color;
+        ctx.fillRect(pts[0] - half, pts[1] - half, stroke.width, stroke.width);
+      } else {
+        const r = style === 'highlighter' ? stroke.width * 1.1 : style === 'marker' ? stroke.width * 0.8 : stroke.width / 2;
+        ctx.beginPath();
+        ctx.arc(pts[0], pts[1], r, 0, Math.PI * 2);
+        ctx.fillStyle = stroke.color;
+        ctx.fill();
+      }
     }
   }
 
@@ -655,6 +828,13 @@ export function useCanvasEditor() {
     if (editor.brushStyle === 'brush' || editor.brushStyle === 'pen') {
       activeWidths = [editor.width];
       activeStroke.widths = activeWidths;
+    }
+    if (editor.tool !== 'eraser' && editor.brushStyle === 'stamp') {
+      activeStroke.shape = editor.stampShape;
+      activeStroke.spacing = editor.stampSpacing;
+      activeStroke.stampRotation = editor.stampRotation;
+      activeStroke.stampJitter = editor.stampJitter;
+      activeStroke.stampSizeJitter = editor.stampSizeJitter;
     }
   }
 

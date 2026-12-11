@@ -19,7 +19,32 @@ export const CANVAS_PRESETS: Array<{ key: string; label: string; w: number; h: n
 
 export type Tool = 'brush' | 'eraser' | 'text' | 'move' | 'image';
 
-export type BrushStyle = 'pen' | 'brush' | 'marker' | 'highlighter' | 'spray';
+/**
+ * 画笔样式。
+ * pen / brush / highlighter / spray 是旧版样式：已从界面移除，
+ * 但旧作品里保存的笔迹仍要按原样渲染，不能删。
+ */
+export type BrushStyle =
+  | 'pen'
+  | 'brush'
+  | 'marker'
+  | 'highlighter'
+  | 'spray'
+  | 'square'
+  | 'stamp';
+
+/** 形状笔刷的内置图章形状 */
+export type StampShape =
+  | 'circle'
+  | 'square'
+  | 'triangle'
+  | 'star'
+  | 'heart'
+  | 'leaf'
+  | 'diamond'
+  | 'cross'
+  | 'cloud'
+  | 'petal';
 export type BackgroundStyle = 'dark' | 'solid' | 'gradient' | 'paper' | 'grid' | 'transparent';
 
 export interface Stroke {
@@ -34,6 +59,16 @@ export interface Stroke {
   widths?: number[];
   /** 归属图层，缺省按笔迹层 */
   layerId?: string;
+  /** 形状笔刷的图章形状（style === 'stamp' 时有效） */
+  shape?: StampShape;
+  /** 图章间距倍数（相对图章尺寸，1 = 首尾相接） */
+  spacing?: number;
+  /** 图章整体旋转（角度） */
+  stampRotation?: number;
+  /** 图章随机角度抖动（角度，0 = 不抖动） */
+  stampJitter?: number;
+  /** 图章随机大小抖动（0~1，0 = 不抖动） */
+  stampSizeJitter?: number;
 }
 
 export interface TextItem {
@@ -129,12 +164,25 @@ export const FONT_OPTIONS = [
   { label: '等宽 / 代码', value: '"JetBrains Mono", "SF Mono", Consolas, monospace' },
 ] as const;
 
+/** 界面上可选的画笔样式（旧样式仅保留渲染兼容，不再列出） */
 export const BRUSH_OPTIONS: Array<{ key: BrushStyle; label: string; hint: string }> = [
-  { key: 'pen', label: '硬笔', hint: '等宽实线' },
-  { key: 'brush', label: '毛笔', hint: '起收笔渐细' },
   { key: 'marker', label: '马克笔', hint: '宽而柔' },
-  { key: 'highlighter', label: '荧光笔', hint: '半透明叠加' },
-  { key: 'spray', label: '喷枪', hint: '散点颗粒' },
+  { key: 'square', label: '方笔', hint: '等宽方头，直角转角' },
+  { key: 'stamp', label: '形状笔', hint: '内置图章形状沿笔画连续盖章' },
+];
+
+/** 形状笔刷可选的图章形状 */
+export const STAMP_SHAPES: Array<{ key: StampShape; label: string }> = [
+  { key: 'circle', label: '圆形' },
+  { key: 'square', label: '方形' },
+  { key: 'triangle', label: '三角' },
+  { key: 'star', label: '星形' },
+  { key: 'heart', label: '心形' },
+  { key: 'leaf', label: '叶子' },
+  { key: 'diamond', label: '钻石' },
+  { key: 'cross', label: '十字' },
+  { key: 'cloud', label: '云朵' },
+  { key: 'petal', label: '花瓣' },
 ];
 
 export const BACKGROUND_OPTIONS: Array<{ key: BackgroundStyle; label: string }> = [
