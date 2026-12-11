@@ -15,6 +15,11 @@ import { hexColor, MaterialLibrary } from './materials';
 import { createPaintingRig, createPlaceholderTexture, type PaintingRig } from './paintings';
 import { createPlayer, type PlayerRig } from './player';
 import { createPost } from './post';
+import {
+  detectHallQuality,
+  HALL_QUALITY_PROFILES,
+  type HallQuality,
+} from './quality';
 import { createRemotePlayers, type RemotePlayerState } from './remotePlayers';
 import { createGameRings, hallRingSpots, type HallRingKind } from './rings';
 
@@ -39,6 +44,8 @@ export interface HallSceneOptions {
   canvas: HTMLCanvasElement;
   blueprint: HallBlueprint;
   signs?: HallSigns;
+  /** 画质档位；不传则按显卡自动匹配 */
+  quality?: HallQuality;
   /** 0–1，用于加载进度条 */
   onProgress?: (progress: number) => void;
 }
@@ -60,6 +67,9 @@ export interface HallScene {
   setArtworks(artworks: HallArtwork[]): void;
   /** 用服务端名单全量更新其他访客 */
   setRemotePlayers(players: RemotePlayerState[]): void;
+  /** 切换画质档位（像素比 / 后期 / 阴影 / 补光） */
+  setQuality(quality: HallQuality): void;
+  getQuality(): HallQuality;
   teleport(pos: Vec3Tuple, yaw: number): void;
   getState(): HallState;
   on(handler: (event: HallEvent) => void): () => void;
@@ -345,6 +355,7 @@ function addSignage(
 export async function createHallScene(options: HallSceneOptions): Promise<HallScene> {
   const { canvas, blueprint } = options;
   const report = options.onProgress ?? (() => {});
+  let quality = options.quality ?? detectHallQuality();
   report(0.02);
 
   const app = new pc.Application(canvas, {
@@ -356,7 +367,9 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   });
   app.setCanvasFillMode(pc.FILLMODE_NONE);
   const device = app.graphicsDevice;
-  device.maxPixelRatio = 2;
+  device.maxPixelRatio = HALL_QUALITY_PROFILES[quality].pixelRatio;
+  // 场景销毁后主动归还 WebGL 上下文，避免反复进出耗光浏览器的上下文配额
+  const rawGl = (device as unknown as { gl?: WebGLRenderingContext | null }).gl;
 
   await loadAmmo(app);
   report(0.32);
@@ -385,7 +398,12 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   addSignage(app, lib, blueprint, { ...DOOR_DEFAULT_SIGNS, ...options.signs });
 
   const player = createPlayer(app, lib, blueprint);
-  const post = createPost(app, player.camera, 'hall');
+  const profile = HALL_QUALITY_PROFILES[quality];
+  const post = createPost(app, player.camera, 'hall', {
+    tier: profile.postTier,
+    pixelRatio: profile.pixelRatio,
+    auto: false,
+  });
   const remotes = createRemotePlayers(app, lib);
   const placeholder = createPlaceholderTexture(device);
   lib.own(placeholder);
@@ -394,6 +412,31 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   );
   report(0.78);
   await nextFrame();
+
+  // 画质档位：阴影、补光与后期一起调，切换时无需重建场景
+  const applyQuality = (next: HallQuality): void => {
+    quality = next;
+    const settings = HALL_QUALITY_PROFILES[next];
+    app.root.forEach((entity) => {
+      const light = (entity as pc.Entity).light;
+      if (!light) return;
+      if (entity.name === 'painting-light' || entity.name === 'ring-light') {
+        light.enabled = settings.accentLights;
+        return;
+      }
+      if (entity.name === 'light-directional') {
+        light.castShadows = settings.shadows;
+        if (settings.shadows) light.shadowResolution = settings.shadowResolution;
+      }
+    });
+    if (post) {
+      post.setTier(settings.postTier, settings.pixelRatio);
+    } else {
+      device.maxPixelRatio = settings.pixelRatio;
+      app.resizeCanvas();
+    }
+  };
+  applyQuality(quality);
 
   const handlers = new Set<(event: HallEvent) => void>();
   const emit = (event: HallEvent): void => {
@@ -542,6 +585,8 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     hall.root.destroy();
     lib.destroy();
     app.destroy();
+    // PlayCanvas 的 destroy 不释放 WebGL 上下文，长期来回切场景会把配额耗尽
+    rawGl?.getExtension('WEBGL_lose_context')?.loseContext();
   };
 
   const scene: HallScene = {
@@ -553,6 +598,12 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     },
     setRemotePlayers(players: RemotePlayerState[]): void {
       remotes.apply(players);
+    },
+    setQuality(next: HallQuality): void {
+      if (!destroyed) applyQuality(next);
+    },
+    getQuality(): HallQuality {
+      return quality;
     },
     teleport(pos: Vec3Tuple, yaw: number): void {
       player.teleport(pos, yaw);

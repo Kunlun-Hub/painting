@@ -712,7 +712,8 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
 
     const rows = db
       .prepare(
-        `SELECT a.id, a.title, a.created_at, a.updated_at, u.nickname AS author,
+        `SELECT a.id, a.title, a.created_at, a.updated_at, a.user_id, u.nickname AS author,
+                u.hall_public,
                 (SELECT COUNT(*) FROM artwork_likes l WHERE l.artwork_id = a.id) AS like_count,
                 (SELECT COUNT(*) FROM artwork_favorites f WHERE f.artwork_id = a.id) AS favorite_count,
                 (SELECT COUNT(*) FROM artwork_likes l2 WHERE l2.artwork_id = a.id AND l2.user_id = ? AND l2.day_key = ?) AS liked,

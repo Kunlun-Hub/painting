@@ -224,7 +224,13 @@ export function createGameSocket(options: GameSocketOptions): GameSocketClient {
         return;
       }
       options.onStatus('online');
-      options.onMessage(message);
+      // 表现层异常（例如 WebGL 资源问题）不能打断 WebSocket 的消息循环，
+      // 否则会出现“场景卡住、后续状态全都不再更新”。
+      try {
+        options.onMessage(message);
+      } catch (error) {
+        console.error('[game] 处理房间消息失败', error);
+      }
     };
 
     ws.onclose = () => {

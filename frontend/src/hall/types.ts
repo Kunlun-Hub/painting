@@ -153,6 +153,10 @@ export interface HallArtwork {
   id: number;
   title: string;
   author: string;
+  /** 作者用户 ID（公共展厅用于跳转到其私人展厅） */
+  authorId?: number;
+  /** 作者的私人展厅是否公开 */
+  hallPublic?: boolean;
   /** 作品状态（个人展厅会带草稿角标） */
   status?: 'draft' | 'published' | 'removed';
   likeCount?: number;

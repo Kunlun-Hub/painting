@@ -160,6 +160,22 @@
   font-size: 11.5px;
 }
 
+.hall-quality {
+  align-items: center;
+}
+
+.hall-quality-label {
+  padding: 0 4px 0 7px;
+  color: var(--h-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+}
+
+.hall-quality button {
+  min-width: 28px;
+  padding: 0 8px;
+}
+
 /* ---------- 同场状态 ---------- */
 .hall-net {
   display: inline-flex;
@@ -244,7 +260,9 @@
 }
 
 /* ---------- 邀请面板 ---------- */
-.hall-invite {
+/* 选择器要压过后面的 .hall-card，否则 z-index 会被盖回 18，
+   门帘（z-index 20）就会挡在面板前面，导致“复制链接”点不到 */
+.hall-card.hall-invite {
   z-index: 28;
   width: 380px;
 }
@@ -459,8 +477,21 @@
 
 .hall-card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
+}
+
+.hall-hall-closed {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 13px;
+  border: 1px dashed var(--h-line);
+  border-radius: 8px;
+  color: var(--h-faint);
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
 }
 
 /* ---------- 按钮 ---------- */

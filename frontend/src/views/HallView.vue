@@ -11,6 +11,14 @@ import { authState } from '@/state/auth';
 import { toast } from '@/ui/toast';
 import { createHallScene, type HallEvent, type HallFocus, type HallScene } from '@/hall/engine/app';
 import type { HallRingKind } from '@/hall/engine/rings';
+import {
+  detectHallQuality,
+  HALL_QUALITY_LABELS,
+  isHallQuality,
+  loadHallQuality,
+  saveHallQuality,
+  type HallQuality,
+} from '@/hall/engine/quality';
 import { createHallPresence, type HallPresenceClient, type HallPresenceStatus } from '@/hall/net/presence';
 import { isHallPath, previousPath } from '@/hall/nav';
 import { publicHallBlueprint } from '@/hall/halls/publicHall';
@@ -49,13 +57,34 @@ const router = useRouter();
 type HallMode = 'public' | 'mine' | 'visit';
 const mode = computed<HallMode>(() => {
   if (route.name === 'hall-mine') return 'mine';
-  if (route.name === 'hall-visit') return 'visit';
+  if (route.name === 'hall-visit' || route.name === 'hall-visit-user') return 'visit';
   return 'public';
 });
 const blueprint = computed(() =>
   mode.value === 'public' ? publicHallBlueprint() : personalHallBlueprint(),
 );
-const inviteToken = computed(() => route.hash.replace(/^#/, ''));
+/** 公开的私人展厅：路由里带房主 ID，不需要邀请码 */
+const isPublicVisit = computed(() => route.name === 'hall-visit-user');
+const visitUserId = computed<number | null>(() => {
+  if (!isPublicVisit.value) return null;
+  const id = Number.parseInt(String(route.params.userId ?? ''), 10);
+  return Number.isFinite(id) && id > 0 ? id : null;
+});
+const inviteToken = computed(() =>
+  route.name === 'hall-visit' ? route.hash.replace(/^#/, '') : '',
+);
+
+// ---------- 画质 ----------
+const QUALITY_LEVELS: HallQuality[] = ['high', 'medium', 'low'];
+const qualityLabels = HALL_QUALITY_LABELS;
+function urlQuality(): HallQuality | null {
+  const value = new URLSearchParams(window.location.search).get('quality');
+  return isHallQuality(value) ? value : null;
+}
+const quality = ref<HallQuality>(urlQuality() ?? loadHallQuality() ?? detectHallQuality());
+/** 没有手动选择过时，进入后提示一次自动匹配结果 */
+const qualityAuto = ref(!urlQuality() && !loadHallQuality());
+const qualityToastShown = ref(false);
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const canvasKey = ref(0);
@@ -130,7 +159,7 @@ const heading = computed(() => {
 });
 const pageLabel = computed(() => {
   if (mode.value === 'visit') {
-    return `${works.value.length} 件作品 · 受邀参观`;
+    return `${works.value.length} 件作品 · ${isPublicVisit.value ? '公开参观' : '受邀参观'}`;
   }
   if (mode.value === 'mine') {
     return `${works.value.length} 件作品 · 草稿同步陈列`;
@@ -184,18 +213,55 @@ const statusLabel = computed(() => {
   return '藏品';
 });
 
+/** 公共展厅里看别人的作品：作者开放了私人展厅才给入口 */
+const canVisitAuthorHall = computed(() => {
+  if (mode.value !== 'public') return false;
+  const art = activeArtwork.value;
+  if (!art?.authorId) return false;
+  return art.authorId !== authState.user?.id;
+});
+
+function visitAuthorHall(): void {
+  const art = activeArtwork.value;
+  if (!art?.authorId) return;
+  void router.push(`/hall/visit/${art.authorId}`);
+}
+
+function changeQuality(next: HallQuality): void {
+  if (quality.value === next) return;
+  quality.value = next;
+  scene?.setQuality(next);
+  qualityAuto.value = false;
+  saveHallQuality(next);
+  toast(`画质已切换为「${HALL_QUALITY_LABELS[next]}」`);
+}
+
 async function fetchWorks(): Promise<void> {
   if (mode.value === 'visit') {
-    const token = inviteToken.value;
-    if (!token) throw new Error('邀请链接缺少邀请码，请向房主重新索取。');
-    const res = await api.resolveHallInvite(token);
-    inviteOwner.value = res.owner;
-    works.value = res.artworks
+    let owner: { id: number; nickname: string };
+    let artworks: Array<{ id: number; title: string; status: 'draft' | 'published' | 'removed' }>;
+    if (isPublicVisit.value) {
+      const id = visitUserId.value;
+      if (!id) throw new Error('展厅链接无效。');
+      const res = await api.resolvePublicHall(id);
+      owner = res.owner;
+      artworks = res.artworks;
+    } else {
+      const token = inviteToken.value;
+      if (!token) throw new Error('邀请链接缺少邀请码，请向房主重新索取。');
+      const res = await api.resolveHallInvite(token);
+      owner = res.owner;
+      artworks = res.artworks;
+    }
+    inviteOwner.value = owner;
+    works.value = artworks
       .filter((item) => item.status !== 'removed')
       .map((item) => ({
         id: item.id,
         title: item.title,
-        author: res.owner.nickname,
+        author: owner.nickname,
+        authorId: owner.id,
+        hallPublic: isPublicVisit.value,
         status: item.status,
       }));
     total.value = works.value.length;
@@ -226,6 +292,8 @@ async function fetchWorks(): Promise<void> {
     id: item.id,
     title: item.title,
     author: item.author,
+    authorId: item.user_id,
+    hallPublic: item.hall_public === 1,
     likeCount: item.like_count,
   }));
   total.value = res.total;
@@ -234,12 +302,15 @@ async function fetchWorks(): Promise<void> {
 function describeError(error: unknown): string {
   if (error instanceof HttpError) {
     if (error.status === 401) return '登录状态已失效，请重新登录。';
+    if (error.code === 'HALL_NOT_PUBLIC') return '该用户的私人展厅暂未开放。';
     if (error.status === 403) {
-      if (mode.value === 'visit') return '受邀参观需要已通过审核的账号。';
+      if (mode.value === 'visit') return '参观私人展厅需要已通过审核的账号。';
       return '账号审核通过后才能进入公共展厅。';
     }
     if (error.status === 404 && mode.value === 'visit') {
-      return '邀请链接无效或已过期，请向房主重新索取。';
+      return isPublicVisit.value
+        ? '这个私人展厅不存在或暂不可访问。'
+        : '邀请链接无效或已过期，请向房主重新索取。';
     }
     return error.message;
   }
@@ -259,11 +330,13 @@ function startPresence(): void {
   if (!scene || authState.user?.status !== 'active') return;
   const kind = mode.value;
   const token = inviteToken.value;
-  if (kind === 'visit' && !token) return;
+  const owner = isPublicVisit.value ? visitUserId.value : null;
+  if (kind === 'visit' && !token && !owner) return;
 
   presence = createHallPresence({
     hall: kind,
-    invite: kind === 'visit' ? token : undefined,
+    invite: kind === 'visit' && !isPublicVisit.value ? token : undefined,
+    owner: kind === 'visit' && owner ? owner : undefined,
     getState: () => {
       const state = scene?.getState();
       if (!state) {
@@ -319,8 +392,10 @@ async function boot(): Promise<void> {
   invitePath.value = '';
   inviteExpiresAt.value = 0;
 
-  if (mode.value === 'visit' && !inviteToken.value) {
-    accessError.value = '邀请链接缺少邀请码，请向房主重新索取。';
+  if (mode.value === 'visit' && !inviteToken.value && !visitUserId.value) {
+    accessError.value = isPublicVisit.value
+      ? '展厅链接无效，请从作品详情重新进入。'
+      : '邀请链接缺少邀请码，请向房主重新索取。';
     loading.value = false;
     return;
   }
@@ -328,7 +403,7 @@ async function boot(): Promise<void> {
   if (mode.value !== 'mine' && authState.user?.status !== 'active') {
     accessError.value =
       mode.value === 'visit'
-        ? '受邀参观需要已通过审核的账号。'
+        ? '参观私人展厅需要已通过审核的账号。'
         : authState.user?.status === 'pending'
           ? '账号仍在审核中，通过后即可进入公共展厅。'
           : '公共展厅仅对已通过审核的用户开放。';
@@ -374,6 +449,7 @@ async function boot(): Promise<void> {
     created = await createHallScene({
       canvas,
       blueprint: currentBlueprint,
+      quality: quality.value,
       signs:
         mode.value === 'mine'
           ? { prev: ['返回大厅', '公共展厅'] }
@@ -392,8 +468,14 @@ async function boot(): Promise<void> {
     scene = created;
     unsubscribe = created.on(onSceneEvent);
     created.setArtworks(works.value);
+    // 加载期间用户可能已经切换档位，以最新选择为准
+    created.setQuality(quality.value);
     ready.value = true;
     startPresence();
+    if (qualityAuto.value && !qualityToastShown.value) {
+      qualityToastShown.value = true;
+      toast(`已按设备性能匹配「${qualityLabels[quality.value]}」画质`);
+    }
   } catch (error) {
     created?.destroy();
     if (token === initToken) {
@@ -637,9 +719,16 @@ function leave(): void {
 }
 
 watch(
-  () => route.name,
-  (name) => {
-    if (name === 'hall' || name === 'hall-mine' || name === 'hall-visit') void boot();
+  () => [route.name, String(route.params.userId ?? ''), route.hash] as const,
+  ([name]) => {
+    if (
+      name === 'hall' ||
+      name === 'hall-mine' ||
+      name === 'hall-visit' ||
+      name === 'hall-visit-user'
+    ) {
+      void boot();
+    }
   },
 );
 
@@ -693,6 +782,19 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" :class="{ on: sort === 'hot' }" @click="changeSort('hot')">最热</button>
         </div>
+        <div class="hall-seg hall-seg-mini hall-quality" role="group" aria-label="画质">
+          <span class="hall-quality-label">画质</span>
+          <button
+            v-for="level in QUALITY_LEVELS"
+            :key="level"
+            type="button"
+            :class="{ on: quality === level }"
+            :title="`切换到${qualityLabels[level]}画质`"
+            @click="changeQuality(level)"
+          >
+            {{ qualityLabels[level] }}
+          </button>
+        </div>
         <button v-if="mode === 'mine'" class="hall-invite-btn" type="button" @click="openInvite">
           邀请参观
         </button>
@@ -730,6 +832,17 @@ onBeforeUnmount(() => {
           <button class="hall-btn hall-btn-primary" type="button" @click="openArtworkPage">
             进入作品页
           </button>
+          <template v-if="canVisitAuthorHall">
+            <button
+              v-if="activeArtwork.hallPublic"
+              class="hall-btn"
+              type="button"
+              @click="visitAuthorHall"
+            >
+              进入私人展厅
+            </button>
+            <span v-else class="hall-hall-closed">暂未开放私人展厅</span>
+          </template>
           <button class="hall-btn" type="button" @click="closeArtwork">返回展厅</button>
         </div>
       </div>
@@ -926,7 +1039,11 @@ onBeforeUnmount(() => {
     >
       <div class="hall-gate-card">
         <span class="hall-eyebrow">{{
-          mode === 'visit' ? 'PRIVATE VIEW · INVITATION' : 'AND888 · 3D GALLERY'
+          mode === 'visit'
+            ? isPublicVisit
+              ? 'PRIVATE VIEW · OPEN'
+              : 'PRIVATE VIEW · INVITATION'
+            : 'AND888 · 3D GALLERY'
         }}</span>
         <h2>{{ hasEntered ? '继续参观' : '入殿观展' }}</h2>
         <p class="hall-gate-text">
@@ -934,7 +1051,9 @@ onBeforeUnmount(() => {
             hasEntered
               ? '鼠标已释放。点击下方按钮重新锁定，继续在展厅里走动。'
               : mode === 'visit'
-                ? `你受邀来到${inviteOwner?.nickname ?? '好友'}的私密展厅。锁定鼠标后，和同场访客一起在展厅里自由走动。`
+                ? isPublicVisit
+                  ? `你来到${inviteOwner?.nickname ?? '好友'}公开的私人展厅。锁定鼠标后，和同场访客一起在展厅里自由走动。`
+                  : `你受邀来到${inviteOwner?.nickname ?? '好友'}的私密展厅。锁定鼠标后，和同场访客一起在展厅里自由走动。`
                 : '一束射灯、一段留白。锁定鼠标后，用第三人称视角在展厅里自由行走。'
           }}
         </p>

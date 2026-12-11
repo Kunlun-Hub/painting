@@ -32,6 +32,13 @@ export const router = createRouter({
       meta: { requiresAuth: true, fullscreen: true },
     },
     {
+      // 已公开的私人展厅：从公共展厅的作品详情直接进入
+      path: '/hall/visit/:userId',
+      name: 'hall-visit-user',
+      component: () => import('@/views/HallView.vue'),
+      meta: { requiresAuth: true, fullscreen: true },
+    },
+    {
       // 小游戏房间：进入页面时自动加入等待中的房间
       path: '/hall/game/:roomId',
       name: 'hall-game',

@@ -19,6 +19,8 @@ export interface PresenceLocalState {
 export interface HallPresenceOptions {
   hall: HallPresenceKind;
   invite?: string;
+  /** 公开的私人展厅：房主用户 ID（与 invite 二选一） */
+  owner?: number;
   getState: () => PresenceLocalState;
   onPlayers: (players: RemotePlayerState[]) => void;
   onStatus: (status: HallPresenceStatus, message?: string) => void;
@@ -170,7 +172,7 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
     ws.onopen = () => {
       if (socket !== ws) return;
       retry = 0;
-      send({ type: 'hello', hall: options.hall, invite: options.invite });
+      send({ type: 'hello', hall: options.hall, invite: options.invite, owner: options.owner });
       sendState();
     };
 

@@ -4,22 +4,37 @@
  * 用引擎自带的 CameraFrame：场景先画到 HDR 离屏目标，再由合成通道统一出片，
  * 所以金属高光、灯罩、门廊和光圈会有柔和的溢光，物体与地面的交接处也有接触阴影。
  *
- * 画质分四档，按实际帧率自动降档（只降不升，避免来回抖动）；
+ * 画质分四档，默认按实际帧率自动降档（只降不升，避免来回抖动）；
+ * 展厅画质设置接管时关闭自动降档，由用户手动选择。
  * 带不动时整条管线关掉，退回相机自带的色调映射。
  * 地址栏加 ?post=high 锁定最高档，?post=low 锁定最低档，?post=off 完全关闭。
  */
 import * as pc from 'playcanvas';
 
+export type PostTier = 0 | 1 | 2 | 3;
+
+export interface PostOptions {
+  /** 初始档位；地址栏 ?post= 的优先级更高 */
+  tier?: PostTier;
+  /** 固定像素比；档位变化时不变（由画质档位决定） */
+  pixelRatio?: number;
+  /** 是否允许按帧率自动降档，默认允许 */
+  auto?: boolean;
+}
+
 export interface PostRig {
   /** 每帧调用，统计帧时间，必要时降档 */
   update(dt: number): void;
+  /** 手动换档（画质设置），像素比可选 */
+  setTier(tier: PostTier, pixelRatio?: number): void;
+  readonly tier: PostTier;
   destroy(): void;
 }
 
 export type PostVariant = 'hall' | 'arena';
 
 /** 0 = 全部效果；1 = 关掉环境光遮蔽；2 = 只留色调映射、暗角与调色；3 = 关闭后期 */
-type Tier = 0 | 1 | 2 | 3;
+type Tier = PostTier;
 
 interface Look {
   bloom: number;
@@ -54,6 +69,7 @@ export function createPost(
   app: pc.Application,
   cameraEntity: pc.Entity,
   variant: PostVariant,
+  options: PostOptions = {},
 ): PostRig | null {
   const camera = cameraEntity.camera;
   if (!camera) return null;
@@ -70,23 +86,23 @@ export function createPost(
     return null;
   }
 
-  let tier: Tier = 0;
+  let tier: Tier = requested === undefined ? (options.tier ?? 0) : requested;
+  let fixedRatio = options.pixelRatio;
   let skipped = WARMUP_FRAMES;
   let frames = 0;
   let elapsed = 0;
   let destroyed = false;
 
+  const ratioFor = (next: Tier): number =>
+    fixedRatio ?? (next === 0 ? 2 : next === 1 ? 1.5 : 1.25);
+
   const apply = (next: Tier): void => {
     tier = next;
     const on = next < 3;
     frame.enabled = on;
-    if (!on) {
-      device.maxPixelRatio = 2;
-      app.resizeCanvas();
-      return;
-    }
-    device.maxPixelRatio = next === 0 ? 2 : next === 1 ? 1.5 : 1.25;
+    device.maxPixelRatio = ratioFor(next);
     app.resizeCanvas();
+    if (!on) return;
     frame.rendering.toneMapping = pc.TONEMAP_ACES;
     frame.rendering.samples = next === 2 ? 2 : 4;
     frame.ssao.type = next === 0 ? pc.SSAOTYPE_LIGHTING : pc.SSAOTYPE_NONE;
@@ -108,14 +124,18 @@ export function createPost(
     frame.update();
   };
 
-  apply(requested ?? tier);
+  apply(tier);
 
   if (import.meta.env.DEV) {
     (window as unknown as { __and888PostFrame?: pc.CameraFrame }).__and888PostFrame = frame;
   }
 
   return {
+    get tier(): Tier {
+      return tier;
+    },
     update(dt: number): void {
+      if (options.auto === false) return;
       if (destroyed || tier >= 3) return;
       if (skipped > 0) {
         skipped -= 1;
@@ -132,6 +152,14 @@ export function createPost(
         skipped = WARMUP_FRAMES;
         apply((tier + 1) as Tier);
       }
+    },
+    setTier(next: Tier, pixelRatio?: number): void {
+      if (destroyed) return;
+      if (pixelRatio !== undefined) fixedRatio = pixelRatio;
+      skipped = WARMUP_FRAMES;
+      frames = 0;
+      elapsed = 0;
+      apply(next);
     },
     destroy(): void {
       if (destroyed) return;

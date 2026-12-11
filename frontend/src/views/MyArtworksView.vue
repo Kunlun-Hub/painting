@@ -34,6 +34,38 @@ async function load(): Promise<void> {
   }
 }
 
+// ---------- 私人展厅公开开关 ----------
+const hallPublic = ref(false);
+const hallPublicLoading = ref(true);
+const hallPublicBusy = ref(false);
+
+async function loadHallSettings(): Promise<void> {
+  hallPublicLoading.value = true;
+  try {
+    const res = await api.hallSettings();
+    hallPublic.value = res.hall_public;
+  } catch {
+    // 设置加载失败不影响作品列表，保持默认「私密」
+  } finally {
+    hallPublicLoading.value = false;
+  }
+}
+
+async function toggleHallPublic(): Promise<void> {
+  if (hallPublicLoading.value || hallPublicBusy.value) return;
+  const next = !hallPublic.value;
+  hallPublicBusy.value = true;
+  try {
+    const res = await api.updateHallSettings(next);
+    hallPublic.value = res.hall_public;
+    toast(res.hall_public ? '私人展厅已公开' : '私人展厅已设为私密');
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '设置失败，请稍后再试');
+  } finally {
+    hallPublicBusy.value = false;
+  }
+}
+
 async function publish(item: MineItem): Promise<void> {
   try {
     await api.publishArtwork(item.id);
@@ -127,7 +159,10 @@ const labels: Record<MineItem['status'], string> = {
   removed: '已下架',
 };
 
-onMounted(load);
+onMounted(() => {
+  void load();
+  void loadHallSettings();
+});
 </script>
 
 <template>
@@ -143,6 +178,29 @@ onMounted(load);
         <button class="btn btn-primary" @click="router.push('/studio')">再画一幅</button>
       </div>
     </header>
+
+    <section class="hall-setting" aria-label="私人展厅设置">
+      <div class="hall-setting-text">
+        <span class="eyebrow">展厅设置</span>
+        <h2>公开私人展厅</h2>
+        <p>
+          开启后，其他用户在公共展厅查看你的作品时，可以直接进入你的私人展厅；关闭后只能通过邀请链接参观。
+        </p>
+      </div>
+      <button
+        class="hall-switch"
+        type="button"
+        role="switch"
+        :aria-checked="hallPublic"
+        :disabled="hallPublicLoading || hallPublicBusy"
+        @click="toggleHallPublic"
+      >
+        <span class="hall-switch-track" aria-hidden="true"><span class="hall-switch-thumb"></span></span>
+        <span class="hall-switch-text">
+          {{ hallPublicLoading ? '读取中…' : hallPublic ? '已公开' : '私密' }}
+        </span>
+      </button>
+    </section>
 
     <p v-if="error" class="alert error">{{ error }}</p>
     <p v-else-if="loading" class="alert notice">加载中…</p>
@@ -256,6 +314,99 @@ onMounted(load);
 .view {
   padding-bottom: 60px;
 }
+
+/* 私人展厅公开开关 */
+.hall-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 22px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.hall-setting-text {
+  min-width: 0;
+}
+
+.hall-setting-text h2 {
+  margin: 5px 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.hall-setting-text p {
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.hall-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hall-switch:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.hall-switch-track {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  transition: background 0.18s, border-color 0.18s;
+}
+
+.hall-switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.18s, background 0.18s;
+}
+
+.hall-switch[aria-checked='true'] .hall-switch-track {
+  border-color: rgba(77, 201, 138, 0.45);
+  background: rgba(77, 201, 138, 0.16);
+}
+
+.hall-switch[aria-checked='true'] .hall-switch-thumb {
+  background: var(--ok-fg);
+  transform: translateX(18px);
+}
+
+.hall-switch[aria-checked='true'] .hall-switch-text {
+  color: var(--ok-fg);
+}
+
+@media (max-width: 720px) {
+  .hall-setting {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+  }
+}
+
 .list {
   display: flex;
   flex-direction: column;

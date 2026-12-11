@@ -17,6 +17,7 @@ import {
   type ArenaScene,
 } from '@/hall/game/arena';
 import { ITEM_HINTS, ITEM_NAMES, type GameItem } from '@/hall/game/colors';
+import { detectHallQuality, loadHallQuality } from '@/hall/engine/quality';
 import { isGamePath, isHallPath, previousPath } from '@/hall/nav';
 import {
   createGameSocket,
@@ -160,6 +161,15 @@ const aliveCount = computed(() => {
     return snapshotPlayers.value.filter((player) => player.alive).length;
   }
   return roster.value.filter((player) => player.connected).length;
+});
+/** 站在第几层（1 开始）；服务器 y 已含角色中心偏移 1.05 */
+const myLayer = computed(() => {
+  if (game.value !== 'lts') return 0;
+  const snap = mySnapshot.value;
+  const total = room.value?.layers ?? 0;
+  if (!snap || total === 0) return 0;
+  const layer = Math.round((snap.y - 1.05 - LTS_BASE_Y) / LTS_LAYER_GAP) + 1;
+  return Math.min(total, Math.max(1, layer));
 });
 const scoreboard = computed(() => {
   const list = [...snapshotPlayers.value];
@@ -546,6 +556,7 @@ async function boot(): Promise<void> {
       canvas,
       game: resolved.room.game,
       layers: resolved.room.layers,
+      quality: loadHallQuality() ?? detectHallQuality(),
       onProgress: (value) => {
         if (token === bootToken) progress.value = value;
       },
@@ -658,7 +669,10 @@ onBeforeUnmount(() => {
         <span class="game-timer-label">剩余时间</span>
       </template>
       <span class="game-timer-side" v-if="game === 'graffiti'">我的涂色 {{ coverage }}%</span>
-      <span class="game-timer-side" v-else>{{ timeLabel }} 后强制结算</span>
+      <span class="game-timer-side" v-else>
+        {{ timeLabel }} 后强制结算
+        <template v-if="myLayer > 0"> · 第 {{ myLayer }}/{{ room?.layers }} 层</template>
+      </span>
     </div>
 
     <!-- 实时榜 -->

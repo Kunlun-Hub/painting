@@ -12,6 +12,7 @@ import { meshEntity, meshFromRaw } from '../engine/geometry';
 import { MaterialLibrary } from '../engine/materials';
 import { createPlayer } from '../engine/player';
 import { createPost } from '../engine/post';
+import { detectHallQuality, HALL_QUALITY_PROFILES, type HallQuality } from '../engine/quality';
 import { createRemotePlayers, type RemotePlayerState } from '../engine/remotePlayers';
 import { PLAYER_COLORS } from './colors';
 
@@ -53,6 +54,8 @@ export interface ArenaOptions {
   canvas: HTMLCanvasElement;
   game: ArenaGame;
   layers: number;
+  /** 画质档位；不传则按显卡自动匹配 */
+  quality?: HallQuality;
   onProgress?: (progress: number) => void;
 }
 
@@ -158,6 +161,157 @@ const BLUEPRINT: HallBlueprint = {
   spawn: { pos: [0, 0, 0], yaw: 0 },
 };
 
+// ---------- 蜂窝块外观 ----------
+// 每层一种颜色，顶层的暖色最醒目；核显上只靠颜色也能分清层数
+interface TilePalette {
+  base: string;
+  edge: string;
+  ink: string;
+}
+
+const LAYER_PALETTE: TilePalette[] = [
+  { base: '#1d3550', edge: '#5f9cff', ink: '#bcd8ff' },
+  { base: '#1d4b55', edge: '#3fc3d6', ink: '#b5f1f8' },
+  { base: '#2b4d33', edge: '#6bcf86', ink: '#c4f2c9' },
+  { base: '#55431d', edge: '#e2ad45', ink: '#ffe5ae' },
+  { base: '#5a2838', edge: '#e36f93', ink: '#ffc6d8' },
+];
+
+function paletteForLayer(layer: number, layers: number): TilePalette {
+  if (layers <= 1) return LAYER_PALETTE[LAYER_PALETTE.length - 1];
+  const t = Math.min(1, Math.max(0, layer / (layers - 1)));
+  return LAYER_PALETTE[Math.round(t * (LAYER_PALETTE.length - 1))];
+}
+
+/** 与 hexMesh 顶面外轮廓一致的六边形路径（画布坐标，尖角朝上下） */
+function hexPath(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 3) * i + Math.PI / 6;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function canvasTexture(
+  device: pc.GraphicsDevice,
+  canvas: HTMLCanvasElement,
+  name: string,
+): pc.Texture {
+  const texture = new pc.Texture(device, {
+    name,
+    width: canvas.width,
+    height: canvas.height,
+    format: pc.PIXELFORMAT_SRGBA8,
+    mipmaps: true,
+    minFilter: pc.FILTER_LINEAR_MIPMAP_LINEAR,
+    magFilter: pc.FILTER_LINEAR,
+    addressU: pc.ADDRESS_CLAMP_TO_EDGE,
+    addressV: pc.ADDRESS_CLAMP_TO_EDGE,
+    anisotropy: 4,
+  });
+  texture.setSource(canvas);
+  return texture;
+}
+
+/** 六边形顶面贴图：亮边 + 层数小圆点，让相邻块和不同层一眼可分 */
+function createHexTileTexture(
+  device: pc.GraphicsDevice,
+  palette: TilePalette,
+  layerNumber: number,
+): pc.Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建蜂窝贴图');
+  const cx = 128;
+  const cy = 128;
+
+  ctx.fillStyle = palette.base;
+  ctx.fillRect(0, 0, 256, 256);
+  const sheen = ctx.createRadialGradient(cx, cy, 12, cx, cy, 132);
+  sheen.addColorStop(0, 'rgba(255, 255, 255, 0.2)');
+  sheen.addColorStop(0.6, 'rgba(255, 255, 255, 0.04)');
+  sheen.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // 外圈亮边：相邻六边形之间形成清晰的分隔线
+  hexPath(ctx, cx, cy, 118);
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = palette.edge;
+  ctx.stroke();
+
+  // 内圈细线，增加“块面”的层次
+  hexPath(ctx, cx, cy, 94);
+  ctx.lineWidth = 2;
+  ctx.globalAlpha = 0.45;
+  ctx.strokeStyle = palette.edge;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // 层数：一排小圆点（1–5 个），镜像后依然可读
+  const count = Math.min(5, Math.max(1, layerNumber));
+  const gap = 26;
+  const startX = cx - ((count - 1) * gap) / 2;
+  ctx.fillStyle = palette.ink;
+  ctx.shadowColor = palette.edge;
+  ctx.shadowBlur = 12;
+  for (let i = 0; i < count; i++) {
+    ctx.beginPath();
+    ctx.arc(startX + i * gap, cy, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+
+  return canvasTexture(device, canvas, `hex-layer-${layerNumber}`);
+}
+
+/** 即将消失的块：琥珀色底 + 裂纹，和正常的层色明显区分 */
+function createWarningTileTexture(device: pc.GraphicsDevice): pc.Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建蜂窝警戒贴图');
+  const cx = 128;
+  const cy = 128;
+
+  ctx.fillStyle = '#3d2a0b';
+  ctx.fillRect(0, 0, 256, 256);
+
+  hexPath(ctx, cx, cy, 118);
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = '#ffb347';
+  ctx.stroke();
+
+  // 从中心向外的裂纹
+  ctx.strokeStyle = 'rgba(255, 196, 92, 0.85)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 7; i++) {
+    const angle = (Math.PI * 2 * i) / 7 + 0.35;
+    const length = 46 + (i % 3) * 22;
+    const midX = cx + Math.cos(angle) * length * 0.55;
+    const midY = cy + Math.sin(angle) * length * 0.55;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(midX + Math.cos(angle + 0.35) * 14, midY + Math.sin(angle + 0.35) * 14);
+    ctx.lineTo(cx + Math.cos(angle) * length, cy + Math.sin(angle) * length);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#ffe0a0';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+  ctx.fill();
+
+  return canvasTexture(device, canvas, 'hex-warning');
+}
+
 function createPaintSurface(device: pc.GraphicsDevice): {
   texture: pc.Texture;
   paint(cells: Array<[number, number]>): void;
@@ -232,6 +386,9 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
   const report = options.onProgress ?? (() => {});
   report(0.02);
 
+  const quality = options.quality ?? detectHallQuality();
+  const qualityProfile = HALL_QUALITY_PROFILES[quality];
+
   const app = new pc.Application(canvas, {
     graphicsDeviceOptions: {
       antialias: true,
@@ -241,7 +398,9 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
   });
   app.setCanvasFillMode(pc.FILLMODE_NONE);
   const device = app.graphicsDevice;
-  device.maxPixelRatio = 2;
+  device.maxPixelRatio = qualityProfile.pixelRatio;
+  // 场景销毁后主动归还 WebGL 上下文，避免反复进出把浏览器的上下文配额耗尽
+  const rawGl = (device as unknown as { gl?: WebGLRenderingContext | null }).gl;
 
   await loadAmmo(app);
   report(0.35);
@@ -399,12 +558,13 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
 
   // 灯光
   const ambient = new pc.Entity('arena-ambient');
-  ambient.addComponent('light', {
+  const sun = ambient.addComponent('light', {
     type: 'directional',
     color: new pc.Color(0.82, 0.86, 1),
     intensity: 0.78,
-    castShadows: true,
-  });
+    castShadows: qualityProfile.shadows,
+  }) as pc.LightComponent;
+  if (qualityProfile.shadows) sun.shadowResolution = qualityProfile.shadowResolution;
   ambient.setEulerAngles(52, 30, 0);
   root.addChild(ambient);
 
@@ -416,18 +576,24 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
   ];
   for (const item of lights) {
     const light = new pc.Entity('arena-omni');
-    light.addComponent('light', {
+    const component = light.addComponent('light', {
       type: 'omni',
       color: item.color,
       intensity: 1.15,
       range: 24,
-    });
+    }) as pc.LightComponent;
+    // 低档关掉装饰性补光，只留平行光与环境光
+    component.enabled = qualityProfile.accentLights;
     light.setPosition(item.x, 6.5, item.z);
     root.addChild(light);
   }
 
   const player = createPlayer(app, lib, BLUEPRINT);
-  const post = createPost(app, player.camera, 'arena');
+  const post = createPost(app, player.camera, 'arena', {
+    tier: qualityProfile.postTier,
+    pixelRatio: qualityProfile.pixelRatio,
+    auto: false,
+  });
   const remotes = createRemotePlayers(app, lib);
 
   if (game === 'lts') {
@@ -439,20 +605,38 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
 
   // ---------- 蜂窝块 ----------
   const sharedHexMesh = meshFromRaw(device, hexMesh(HEX_MESH_RADIUS, HEX_THICKNESS));
-  const solidTileMaterial = lib.solid('#22314a', {
-    emissive: '#2f6f9e',
-    emissiveIntensity: 0.5,
-    gloss: 0.45,
-  });
-  const warnTileMaterial = lib.solid('#4a3417', {
-    emissive: '#ffb347',
-    emissiveIntensity: 1.0,
+  // 所有块共享同一个 Mesh。销毁单个块时 MeshInstance 会把引用计数减到 0 并顺带销毁 Mesh，
+  // 下一局再建块就只剩一个空网格——这里自己持有一份引用，保证跨局复用。
+  sharedHexMesh.incRefCount();
+
+  const layerMaterials = new Map<number, pc.StandardMaterial>();
+  const tileMaterial = (layer: number): pc.StandardMaterial => {
+    const cached = layerMaterials.get(layer);
+    if (cached) return cached;
+    const texture = createHexTileTexture(device, paletteForLayer(layer, layers), layer + 1);
+    lib.own(texture);
+    const material = lib.textured(texture, {
+      emissiveMap: true,
+      emissiveIntensity: 0.46,
+      gloss: 0.5,
+    });
+    material.name = `hex-layer-${layer + 1}`;
+    layerMaterials.set(layer, material);
+    return material;
+  };
+  const warnTexture = createWarningTileTexture(device);
+  lib.own(warnTexture);
+  const warnTileMaterial = lib.textured(warnTexture, {
+    emissiveMap: true,
+    emissiveIntensity: 0.85,
     gloss: 0.35,
   });
+  warnTileMaterial.name = 'hex-warning';
 
   interface TileEntity {
     entity: pc.Entity;
     state: 'solid' | 'warning' | 'gone';
+    layer: number;
   }
   const tiles = new Map<number, TileEntity>();
 
@@ -484,7 +668,7 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
     }
     const instances = entity.render?.meshInstances;
     if (instances) {
-      const material = state === 'warning' ? warnTileMaterial : solidTileMaterial;
+      const material = state === 'warning' ? warnTileMaterial : tileMaterial(tile.layer);
       for (const instance of instances) instance.material = material;
     }
   };
@@ -497,15 +681,16 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
   const setTiles = (list: ArenaTileInit[]): void => {
     clearTiles();
     for (const tile of list) {
+      const layer = Math.max(0, Math.round((tile.y - BASE_Y) / LAYER_GAP));
       const entity = meshEntity(
         'hex-tile',
         sharedHexMesh,
-        tile.state === 'warning' ? warnTileMaterial : solidTileMaterial,
+        tileMaterial(layer),
         { castShadows: false, receiveShadows: true },
       );
       entity.setPosition(tile.x, tile.y, tile.z);
       root.addChild(entity);
-      const entry: TileEntity = { entity, state: 'solid' };
+      const entry: TileEntity = { entity, state: 'solid', layer };
       tiles.set(tile.id, entry);
       applyTileState(entry, tile.state, true);
     }
@@ -654,6 +839,9 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
     root.destroy();
     lib.destroy();
     app.destroy();
+    // app.destroy() 只清引擎资源，不会归还浏览器的 WebGL 上下文；
+    // 反复进出游戏/展厅会耗尽上下文配额，导致后面的场景直接渲染失败。
+    rawGl?.getExtension('WEBGL_lose_context')?.loseContext();
   };
 
   const scene: ArenaScene = {

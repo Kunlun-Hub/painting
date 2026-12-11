@@ -1,9 +1,10 @@
 // 展厅多人：邀请链接、同场 WebSocket、小游戏战绩与排行榜
 import type { FastifyInstance } from 'fastify';
 import { getDb } from '../db.js';
-import { Errors } from '../lib/errors.js';
+import { ApiError, Errors } from '../lib/errors.js';
 import { assertCsrf } from '../lib/csrf.js';
 import { requireActive } from '../lib/session.js';
+import { now } from '../lib/time.js';
 import { createHallInvite, resolveHallInvite } from '../lib/hallInvites.js';
 import { HALL_GAMES, hallLeaderboard, readHallStats, type HallGame } from '../lib/hallStats.js';
 import { HallPresence } from '../lib/hallPresence.js';
@@ -39,6 +40,27 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   const parsed = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, Math.round(parsed)));
+}
+
+/** 个人展厅按更新时间取前 N 件有图作品 */
+function personalArtworks(ownerId: number): InviteArtworkRow[] {
+  return getDb()
+    .prepare(
+      `SELECT id, title, status
+         FROM artworks
+        WHERE user_id = ?
+          AND image_path IS NOT NULL
+          AND status <> 'removed'
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ?`,
+    )
+    .all(ownerId, PERSONAL_LIMIT) as InviteArtworkRow[];
+}
+
+function parseOwnerId(value: unknown): number {
+  const id = Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(id) || id <= 0) throw Errors.badRequest('无效的用户', 'OWNER_INVALID');
+  return id;
 }
 
 function mapGameError(error: unknown): never {
@@ -81,24 +103,56 @@ export async function registerHallRoutes(app: FastifyInstance): Promise<void> {
       throw Errors.notFound('邀请链接无效或已过期');
     }
 
-    const rows = getDb()
-      .prepare(
-        `SELECT id, title, status
-           FROM artworks
-          WHERE user_id = ?
-            AND image_path IS NOT NULL
-            AND status <> 'removed'
-          ORDER BY updated_at DESC, id DESC
-          LIMIT ?`,
-      )
-      .all(invite.ownerId, PERSONAL_LIMIT) as InviteArtworkRow[];
-
     return reply.send({
       ok: true,
       owner: { id: invite.ownerId, nickname: invite.ownerNickname },
       expires_at: invite.expiresAt,
-      artworks: rows,
+      artworks: personalArtworks(invite.ownerId),
     });
+  });
+
+  // ---------- 公开的私人展厅：无需邀请，作品详情里可直接进入 ----------
+  app.get('/api/hall/public/:userId', async (request, reply) => {
+    requireActive(request);
+    const ownerId = parseOwnerId((request.params as Record<string, unknown>).userId);
+    const owner = getDb()
+      .prepare('SELECT id, nickname, status, hall_public FROM users WHERE id = ?')
+      .get(ownerId) as
+      | { id: number; nickname: string; status: string; hall_public: number }
+      | undefined;
+    if (!owner || owner.status !== 'active') {
+      throw Errors.notFound('用户不存在或暂不可访问');
+    }
+    if (owner.hall_public !== 1) {
+      throw new ApiError(403, 'HALL_NOT_PUBLIC', '该用户的私人展厅暂未开放');
+    }
+    return reply.send({
+      ok: true,
+      owner: { id: owner.id, nickname: owner.nickname },
+      artworks: personalArtworks(owner.id),
+    });
+  });
+
+  // ---------- 私人展厅公开设置 ----------
+  app.get('/api/hall/settings', async (request, reply) => {
+    const user = requireActive(request);
+    const row = getDb().prepare('SELECT hall_public FROM users WHERE id = ?').get(user.id) as
+      | { hall_public: number }
+      | undefined;
+    return reply.send({ ok: true, hall_public: row?.hall_public === 1 });
+  });
+
+  app.put('/api/hall/settings', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof body.hall_public !== 'boolean') {
+      throw Errors.badRequest('hall_public 必须是布尔值', 'SETTING_INVALID');
+    }
+    getDb()
+      .prepare('UPDATE users SET hall_public = ?, updated_at = ? WHERE id = ?')
+      .run(body.hall_public ? 1 : 0, now(), user.id);
+    return reply.send({ ok: true, hall_public: body.hall_public });
   });
 
   // ---------- 我的战绩 + 两款游戏排行榜 ----------

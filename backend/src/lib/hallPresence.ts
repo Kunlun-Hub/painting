@@ -5,6 +5,7 @@ import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import type { WebSocket } from 'ws';
 import { currentUser, type SessionUser } from './session.js';
 import { isRequestOriginAllowed } from './csrf.js';
+import { getDb } from '../db.js';
 import { resolveHallInvite } from './hallInvites.js';
 import { now } from './time.js';
 
@@ -42,6 +43,8 @@ interface Client {
 interface HelloMessage {
   hall?: unknown;
   invite?: unknown;
+  /** 公开的私人展厅：直接按房主用户 ID 进入 */
+  owner?: unknown;
 }
 
 function finite(value: unknown, min: number, max: number): number {
@@ -159,13 +162,31 @@ export class HallPresence {
       ownerId = user.id;
     } else if (kind === 'visit') {
       const invite = typeof hello.invite === 'string' ? hello.invite : '';
-      const resolved = resolveHallInvite(invite);
-      if (!resolved) {
-        this.fail(socket, 'INVITE_INVALID', '邀请链接无效或已过期');
-        return null;
+      if (invite) {
+        const resolved = resolveHallInvite(invite);
+        if (!resolved) {
+          this.fail(socket, 'INVITE_INVALID', '邀请链接无效或已过期');
+          return null;
+        }
+        hallId = `private:${resolved.ownerId}`;
+        ownerId = resolved.ownerId;
+      } else {
+        // 公开的私人展厅：只校验房主把展厅设为公开
+        const target = Number.parseInt(String(hello.owner ?? ''), 10);
+        if (!Number.isFinite(target) || target <= 0) {
+          this.fail(socket, 'INVITE_INVALID', '邀请链接无效或已过期');
+          return null;
+        }
+        const owner = getDb()
+          .prepare('SELECT status, hall_public FROM users WHERE id = ?')
+          .get(target) as { status: string; hall_public: number } | undefined;
+        if (!owner || owner.status !== 'active' || owner.hall_public !== 1) {
+          this.fail(socket, 'HALL_NOT_PUBLIC', '该用户的私人展厅暂未开放');
+          return null;
+        }
+        hallId = `private:${target}`;
+        ownerId = target;
       }
-      hallId = `private:${resolved.ownerId}`;
-      ownerId = resolved.ownerId;
     } else {
       this.fail(socket, 'BAD_HALL', '未知的展厅类型');
       return null;

@@ -166,6 +166,13 @@ export interface HallInviteView {
   artworks: Array<{ id: number; title: string; status: 'draft' | 'published' | 'removed' }>;
 }
 
+/** 公开的私人展厅（无需邀请链接） */
+export interface HallPublicView {
+  ok: true;
+  owner: { id: number; nickname: string };
+  artworks: Array<{ id: number; title: string; status: 'draft' | 'published' | 'removed' }>;
+}
+
 export interface HallGameStats {
   game: 'graffiti' | 'lts';
   plays: number;
@@ -224,6 +231,10 @@ export interface GalleryItem {
   id: number;
   title: string;
   author: string;
+  /** 作者用户 ID，用于从公共展厅进入其私人展厅（公共作品列表提供） */
+  user_id?: number;
+  /** 作者的私人展厅是否公开（0 / 1，公共作品列表提供） */
+  hall_public?: number;
   created_at: number;
   like_count: number;
   favorite_count: number;
@@ -562,6 +573,19 @@ export const api = {
     request<HallInviteView>('/api/hall/invites/resolve', {
       method: 'POST',
       body: JSON.stringify({ token }),
+    }),
+
+  /** 进入已公开的私人展厅 */
+  resolvePublicHall: (userId: number) =>
+    request<HallPublicView>(`/api/hall/public/${userId}`),
+
+  /** 私人展厅公开开关 */
+  hallSettings: () => request<{ ok: true; hall_public: boolean }>('/api/hall/settings'),
+
+  updateHallSettings: (hallPublic: boolean) =>
+    request<{ ok: true; hall_public: boolean }>('/api/hall/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ hall_public: hallPublic }),
     }),
 
   /** 我的小游戏战绩 + 排行榜 */
