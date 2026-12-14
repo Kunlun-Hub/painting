@@ -300,19 +300,19 @@ export class TownMinimapRenderer {
     const h = (wh: number): number => wh * t.scaleY;
 
     // 地图外框底色
-    ctx.fillStyle = isNight ? '#080b12' : '#eef2e6';
+    ctx.fillStyle = isNight ? '#0e1628' : '#e4edd4';
     ctx.fillRect(0, 0, width, height);
 
     // 草坪基底
-    ctx.fillStyle = isNight ? '#16281f' : '#c3dda8';
+    ctx.fillStyle = isNight ? '#1b3129' : '#8dc262';
     roundedRect(ctx, x(0), y(0), w(TOWN_W), h(TOWN_H), 3);
     ctx.fill();
 
     // 分区
-    ctx.fillStyle = isNight ? '#10251f' : '#a9d296';
+    ctx.fillStyle = isNight ? '#162d26' : '#79b355';
     roundedRect(ctx, x(GROUND.park.x), y(GROUND.park.y), w(GROUND.park.w), h(GROUND.park.h), 3);
     ctx.fill();
-    ctx.fillStyle = isNight ? '#1a1630' : '#d7d0e1';
+    ctx.fillStyle = isNight ? '#231f3a' : '#cbbca8';
     roundedRect(
       ctx,
       x(GROUND.arcade.x),
@@ -322,7 +322,7 @@ export class TownMinimapRenderer {
       3,
     );
     ctx.fill();
-    ctx.fillStyle = isNight ? '#1c2130' : '#e5ded1';
+    ctx.fillStyle = isNight ? '#252b3f' : '#e2d4b7';
     roundedRect(
       ctx,
       x(GROUND.northPlaza.x),
@@ -334,14 +334,14 @@ export class TownMinimapRenderer {
     ctx.fill();
 
     // 人行道与道路
-    ctx.fillStyle = isNight ? '#333b4d' : '#d8d1c5';
+    ctx.fillStyle = isNight ? '#373e52' : '#d6bf9b';
     ctx.fillRect(x(AVENUE.sidewalk.x), y(AVENUE.sidewalk.y), w(AVENUE.sidewalk.w), h(AVENUE.sidewalk.h));
-    ctx.fillStyle = isNight ? '#202636' : '#6a707c';
+    ctx.fillStyle = isNight ? '#242b3d' : '#7d7f86';
     ctx.fillRect(x(AVENUE.road.x), y(AVENUE.road.y), w(AVENUE.road.w), h(AVENUE.road.h));
 
     const avenueTop = AVENUE.sidewalk.y;
     const avenueBottom = AVENUE.sidewalk.y + AVENUE.sidewalk.h;
-    ctx.fillStyle = isNight ? '#333b4d' : '#d8d1c5';
+    ctx.fillStyle = isNight ? '#373e52' : '#d6bf9b';
     ctx.fillRect(
       x(AXIS.sidewalk.x),
       y(AXIS.sidewalk.y),
@@ -354,11 +354,11 @@ export class TownMinimapRenderer {
       w(AXIS.sidewalk.w),
       h(AXIS.sidewalk.y + AXIS.sidewalk.h - avenueBottom),
     );
-    ctx.fillStyle = isNight ? '#202636' : '#6a707c';
+    ctx.fillStyle = isNight ? '#242b3d' : '#7d7f86';
     ctx.fillRect(x(AXIS.road.x), y(AXIS.road.y), w(AXIS.road.w), h(AXIS.road.h));
 
     // 中心广场
-    ctx.fillStyle = isNight ? '#262a3c' : '#ece5d7';
+    ctx.fillStyle = isNight ? '#2b3147' : '#e7d9bc';
     roundedRect(
       ctx,
       x(GROUND.centralPlaza.x),
@@ -439,11 +439,19 @@ export class TownMinimapRenderer {
       ctx.fillRect(x(building.x), y(building.y), w(building.w), Math.max(1.5, h(building.h) * 0.32));
     }
 
-    // 树木小点
+    // 树木小点（按树种区分：橡树/松树绿、枫树金橙、樱花柔粉）
     for (const tree of TREES) {
-      ctx.fillStyle = isNight ? 'rgba(74, 155, 119, 0.46)' : 'rgba(53, 114, 61, 0.56)';
+      if (tree.variant === 'maple') {
+        ctx.fillStyle = isNight ? 'rgba(217, 132, 62, 0.56)' : 'rgba(212, 120, 40, 0.78)';
+      } else if (tree.variant === 'blossom') {
+        ctx.fillStyle = isNight ? 'rgba(218, 126, 162, 0.56)' : 'rgba(232, 138, 172, 0.80)';
+      } else if (tree.variant === 'pine') {
+        ctx.fillStyle = isNight ? 'rgba(54, 124, 92, 0.54)' : 'rgba(38, 96, 56, 0.72)';
+      } else {
+        ctx.fillStyle = isNight ? 'rgba(74, 155, 119, 0.50)' : 'rgba(58, 124, 54, 0.68)';
+      }
       ctx.beginPath();
-      ctx.arc(x(tree.x), y(tree.y), Math.max(1.2, w(tree.r) * 0.55), 0, Math.PI * 2);
+      ctx.arc(x(tree.x), y(tree.y), Math.max(1.4, w(tree.r) * 0.58), 0, Math.PI * 2);
       ctx.fill();
     }
 
