@@ -13,6 +13,43 @@ export interface Rect {
   h: number;
 }
 
+export interface GroundArea extends Rect {
+  radius: number;
+}
+
+/**
+ * 共享地表布局：主画布烘焙底图与迷你地图使用同一组真实坐标，
+ * 改这里两侧会一起变，避免小地图与实际地形漂移。
+ */
+export const GROUND = {
+  park: { x: 110, y: 1050, w: 900, h: 680, radius: 28 },
+  arcade: { x: 1610, y: 1050, w: 880, h: 680, radius: 24 },
+  northPlaza: { x: 160, y: 100, w: 2280, h: 520, radius: 24 },
+  centralPlaza: { x: 960, y: 675, w: 680, h: 470, radius: 32 },
+  parkPath: { x: 488, y: 1020, w: 64, h: 440, radius: 14 },
+} satisfies Record<string, GroundArea>;
+
+/** 东西向商业大道：人行道与沥青路 */
+export const AVENUE = {
+  sidewalk: { x: 90, y: 808, w: TOWN_W - 180, h: 200 },
+  road: { x: 90, y: 834, w: TOWN_W - 180, h: 148 },
+} satisfies Record<string, Rect>;
+
+/** 南北向中轴大道：人行道与沥青路 */
+export const AXIS = {
+  sidewalk: { x: 1182, y: 370, w: 236, h: 1340 },
+  road: { x: 1210, y: 390, w: 180, h: 1300 },
+} satisfies Record<string, Rect>;
+
+/** 地图分区标注（烘焙到地面，也是迷你地图的参照） */
+export const DISTRICT_LABELS: ReadonlyArray<{ text: string; x: number; y: number }> = [
+  { text: 'CENTRAL PLAZA · 中心艺术广场', x: 1300, y: 792 },
+  { text: 'COMMERCIAL AVENUE · 西商业大道', x: 560, y: 913 },
+  { text: 'COMMERCIAL AVENUE · 东商业大道', x: 2040, y: 913 },
+  { text: 'ARCADE DISTRICT · 霓虹游戏街区', x: 1960, y: 1200 },
+  { text: 'ZOO PARK · 抽象动物园公园', x: 520, y: 1230 },
+];
+
 export interface BuildingDef extends Rect {
   id: string;
   name: string;
@@ -107,7 +144,7 @@ export const BUILDINGS: readonly BuildingDef[] = [
     doorX: 1955,
     roofColorDay: '#d7c8e8',
     roofColorNight: '#321c47',
-    wallColorDay: '#f2ecf9',
+    wallColorDay: '#4a3b66',
     wallColorNight: '#1e132d',
     accent: '#c084fc',
     kind: 'arcade',
@@ -290,27 +327,94 @@ export const TELEPORT_LANDMARKS: readonly TeleportLandmark[] = [
   { id: 'park', name: '动物园公园', x: 520, y: 1470, color: '#34d399' },
 ];
 
+/** 树木画法：圆冠阔叶 / 松树 / 樱花树，主画布与迷你地图共用坐标 */
+export type TreeVariant = 'round' | 'pine' | 'blossom';
+
+export interface TreeDef {
+  x: number;
+  y: number;
+  r: number;
+  variant: TreeVariant;
+}
+
 /** 静态装饰树木位置 */
-export const TREES: ReadonlyArray<{ x: number; y: number; r: number }> = [
-  { x: 160, y: 240, r: 26 },
-  { x: 260, y: 310, r: 22 },
-  { x: 960, y: 210, r: 24 },
-  { x: 1040, y: 290, r: 22 },
-  { x: 1550, y: 210, r: 24 },
-  { x: 1640, y: 290, r: 22 },
-  { x: 2300, y: 220, r: 26 },
-  { x: 2420, y: 340, r: 24 },
-  { x: 180, y: 610, r: 22 },
-  { x: 2420, y: 610, r: 22 },
-  { x: 180, y: 1180, r: 24 },
-  { x: 240, y: 1350, r: 26 },
-  { x: 230, y: 1560, r: 28 },
-  { x: 840, y: 1360, r: 24 },
-  { x: 920, y: 1540, r: 26 },
-  { x: 1110, y: 1560, r: 24 },
-  { x: 1480, y: 1560, r: 24 },
-  { x: 2380, y: 1120, r: 22 },
-  { x: 2420, y: 1480, r: 26 },
+export const TREES: ReadonlyArray<TreeDef> = [
+  { x: 160, y: 240, r: 26, variant: 'pine' },
+  { x: 260, y: 310, r: 22, variant: 'round' },
+  { x: 960, y: 210, r: 24, variant: 'round' },
+  { x: 1040, y: 290, r: 22, variant: 'blossom' },
+  { x: 1550, y: 210, r: 24, variant: 'pine' },
+  { x: 1640, y: 290, r: 22, variant: 'round' },
+  { x: 2300, y: 220, r: 26, variant: 'round' },
+  { x: 2420, y: 340, r: 24, variant: 'blossom' },
+  { x: 180, y: 610, r: 22, variant: 'round' },
+  { x: 2420, y: 610, r: 22, variant: 'pine' },
+  { x: 180, y: 1180, r: 24, variant: 'pine' },
+  { x: 240, y: 1350, r: 26, variant: 'round' },
+  { x: 230, y: 1560, r: 28, variant: 'round' },
+  { x: 840, y: 1360, r: 24, variant: 'blossom' },
+  { x: 920, y: 1540, r: 26, variant: 'round' },
+  { x: 1110, y: 1560, r: 24, variant: 'pine' },
+  { x: 1480, y: 1560, r: 24, variant: 'round' },
+  { x: 2380, y: 1120, r: 22, variant: 'round' },
+  { x: 2420, y: 1480, r: 26, variant: 'blossom' },
+];
+
+/** 低矮灌木，增加公园与街角的植被层次 */
+export const BUSHES: ReadonlyArray<{ x: number; y: number; r: number }> = [
+  { x: 330, y: 1500, r: 18 },
+  { x: 700, y: 1530, r: 16 },
+  { x: 705, y: 1620, r: 14 },
+  { x: 180, y: 430, r: 16 },
+  { x: 260, y: 470, r: 12 },
+  { x: 980, y: 1050, r: 12 },
+  { x: 1615, y: 1050, r: 12 },
+  { x: 1625, y: 1520, r: 14 },
+  { x: 765, y: 1040, r: 14 },
+];
+
+/** 花圃：带边缘石，颜色在渲染时按主题调暗 */
+export const FLOWER_BEDS: ReadonlyArray<Rect & { palette: readonly string[] }> = [
+  { x: 160, y: 1100, w: 120, h: 56, palette: ['#f472b6', '#fbbf24', '#f8fafc'] },
+  { x: 760, y: 1400, w: 120, h: 56, palette: ['#a78bfa', '#f472b6', '#fef08a'] },
+  { x: 180, y: 1620, w: 140, h: 56, palette: ['#fb7185', '#fbbf24', '#f8fafc'] },
+];
+
+/** 街景小物件：全部为纯装饰，不参与碰撞，摆放在路缘和广场边缘 */
+export type StreetPropKind =
+  | 'bench'
+  | 'planter'
+  | 'hydrant'
+  | 'bin'
+  | 'cafe'
+  | 'vending'
+  | 'cabinet'
+  | 'crates'
+  | 'sign';
+
+export interface StreetPropDef {
+  id: string;
+  kind: StreetPropKind;
+  x: number;
+  y: number;
+}
+
+export const STREET_PROPS: ReadonlyArray<StreetPropDef> = [
+  { id: 'bench-plaza-west', kind: 'bench', x: 1055, y: 990 },
+  { id: 'bench-plaza-east', kind: 'bench', x: 1450, y: 780 },
+  { id: 'bench-park-north', kind: 'bench', x: 610, y: 1120 },
+  { id: 'bench-park-south', kind: 'bench', x: 610, y: 1330 },
+  { id: 'planter-plaza-nw', kind: 'planter', x: 978, y: 740 },
+  { id: 'planter-plaza-ne', kind: 'planter', x: 1618, y: 740 },
+  { id: 'planter-plaza-sw', kind: 'planter', x: 978, y: 1095 },
+  { id: 'planter-plaza-se', kind: 'planter', x: 1618, y: 1095 },
+  { id: 'cafe-plaza-east', kind: 'cafe', x: 1560, y: 990 },
+  { id: 'hydrant-plaza-south', kind: 'hydrant', x: 1010, y: 1215 },
+  { id: 'bin-arcade-west', kind: 'bin', x: 1670, y: 1090 },
+  { id: 'cabinet-arcade-west', kind: 'cabinet', x: 1668, y: 1168 },
+  { id: 'vending-arcade-east', kind: 'vending', x: 2200, y: 1180 },
+  { id: 'crates-arcade-east', kind: 'crates', x: 2200, y: 1380 },
+  { id: 'sign-park-path', kind: 'sign', x: 568, y: 1060 },
 ];
 
 /** 街灯坐标 */
