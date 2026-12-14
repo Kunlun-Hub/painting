@@ -34,22 +34,22 @@
 .town-topbar-group {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
   pointer-events: auto;
 }
 
 .town-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
   border-radius: 10px;
   background: var(--panel-solid);
   border: 1px solid var(--line-strong);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   box-shadow: 0 4px 14px var(--shadow);
@@ -397,36 +397,161 @@
   background: var(--accent-soft);
 }
 
-/* ---------- 移动端轻量方向键 ---------- */
-.town-dpad {
+/* ---------- 移动端固定 360° 星露谷风虚拟摇杆 ---------- */
+.town-joystick {
   display: none;
   position: absolute;
-  bottom: 84px;
-  left: 14px;
-  z-index: 19;
-  width: 118px;
-  height: 118px;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(3, 1fr);
-  gap: 4px;
+  left: 16px;
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  z-index: 21;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 38% 35%,
+    rgba(255, 248, 232, 0.28),
+    rgba(66, 42, 28, 0.44)
+  );
+  border: 2.5px solid rgba(236, 198, 134, 0.72);
+  box-shadow:
+    inset 0 0 0 2px rgba(47, 28, 22, 0.35),
+    0 8px 22px rgba(24, 14, 10, 0.36);
+  touch-action: none;
+  user-select: none;
+  align-items: center;
+  justify-content: center;
 }
 
-.town-dpad-btn {
-  border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: var(--panel-solid);
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 700;
+.town-joystick.dragging {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 2px rgba(232, 115, 74, 0.35),
+    0 8px 24px rgba(232, 115, 74, 0.32);
+}
+
+.town-joystick-ring {
+  position: absolute;
+  inset: 11px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 244, 218, 0.45);
+  pointer-events: none;
+}
+
+.town-joystick-tick {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 244, 218, 0.52);
+}
+
+.town-joystick-tick.north {
+  top: -3px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.town-joystick-tick.south {
+  bottom: -3px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.town-joystick-tick.west {
+  left: -3px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.town-joystick-tick.east {
+  right: -3px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.town-joystick-knob {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff4dc, #e4a35c 72%, #b5682e);
+  border: 2.5px solid #2f1c16;
+  box-shadow:
+    0 4px 12px rgba(24, 14, 10, 0.42),
+    inset 0 2px 3px rgba(255, 255, 255, 0.65);
   display: flex;
   align-items: center;
   justify-content: center;
-  touch-action: none;
+  pointer-events: none;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
-.town-dpad-btn:active {
-  background: var(--accent);
-  color: #fff;
+.town-joystick.dragging .town-joystick-knob {
+  transition: none;
+}
+
+.town-joystick-core {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(255, 252, 242, 0.72);
+  border: 1.5px solid rgba(124, 70, 32, 0.55);
+}
+
+/* ---------- 移动端右下角精简操作键 ---------- */
+.town-mobile-actions {
+  display: none;
+  position: absolute;
+  right: 14px;
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  z-index: 21;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.town-mobile-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 76px;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(34, 24, 20, 0.84);
+  border: 2px solid rgba(236, 198, 134, 0.65);
+  color: #fff8eb;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 6px 16px rgba(20, 12, 8, 0.34);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.town-mobile-btn.active {
+  background: rgba(217, 119, 6, 0.92);
+  border-color: #fde68a;
+}
+
+.town-mobile-btn.primary {
+  background: rgba(232, 115, 74, 0.94);
+  border-color: #ffedd5;
+}
+
+.town-mobile-btn:disabled {
+  opacity: 0.45;
+  background: rgba(34, 24, 20, 0.55);
+  border-color: rgba(236, 198, 134, 0.32);
+}
+
+.town-mobile-btn.pulse {
+  box-shadow: 0 0 0 4px rgba(253, 224, 71, 0.32), 0 6px 16px rgba(20, 12, 8, 0.38);
+}
+
+.town-mobile-btn-ico {
+  font-size: 14px;
+  font-weight: 800;
 }
 
 /* ---------- 通用街区弹窗 ---------- */
@@ -721,7 +846,17 @@
   background: var(--accent-soft);
 }
 
-@media (max-width: 820px) {
+@media (max-width: 900px), (pointer: coarse) {
+  .town-joystick {
+    display: flex;
+  }
+
+  .town-mobile-actions {
+    display: flex;
+  }
+}
+
+@media (max-width: 900px) {
   .town-topbar {
     top: 8px;
     left: 8px;
@@ -730,7 +865,7 @@
   }
 
   .town-topbar-group {
-    gap: 6px;
+    gap: 5px;
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
@@ -742,7 +877,7 @@
 
   .town-pill {
     height: 32px;
-    padding: 0 9px;
+    padding: 0 8px;
     font-size: 11.5px;
   }
 
@@ -750,6 +885,7 @@
   .town-login-long,
   .town-online-text,
   .town-pill-minor,
+  .town-pill-vehicle,
   .town-jukebox-bar {
     display: none;
   }
@@ -759,29 +895,31 @@
     display: inline;
   }
 
+  /* 小屏小地图稳妥停靠右上角，彻底避开左下摇杆与右下操作键 */
   .town-minimap-box {
-    top: auto;
-    bottom: 204px;
-    right: 10px;
-    width: 168px;
-    padding: 7px;
+    top: 48px;
+    bottom: auto;
+    right: 8px;
+    width: 162px;
+    padding: 6px;
   }
 
   .town-minimap-box.collapsed {
-    bottom: 168px;
+    top: 48px;
+    bottom: auto;
     width: auto;
-    min-width: 112px;
+    min-width: 104px;
     padding: 4px 7px;
   }
 
-  /* 小屏互动提示条靠右、收窄，避开方向键和底部聊天栏 */
+  /* 小屏靠近提示条上移至摇杆上方，不与摇杆及操作键重叠 */
   .town-nearby-bar {
-    left: auto;
-    right: 10px;
-    bottom: 72px;
-    transform: none;
-    max-width: min(240px, calc(100vw - 148px));
-    padding: 8px 12px;
+    left: 50%;
+    right: auto;
+    bottom: calc(192px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 28px);
+    padding: 6px 12px;
   }
 
   .town-minimap-hint {
@@ -792,12 +930,22 @@
     font-size: 9px;
   }
 
-  .town-dpad {
-    display: grid;
+  .town-bottom-bar {
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding: 5px 7px;
+    width: calc(100vw - 24px);
+    justify-content: space-between;
+  }
+
+  .town-chat-form {
+    flex: 1;
   }
 
   .town-chat-input {
-    width: 145px;
+    width: 100%;
+    flex: 1;
+    height: 32px;
+    font-size: 12.5px;
   }
 
   .town-emote-row {
@@ -1350,17 +1498,177 @@
   font-size: 12.5px;
 }
 
+/* ---------- 载具属性徽章与全站鱼王排行榜 ---------- */
+.town-vehicle-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: #38bdf8;
+}
+
+.town-vehicle-badge.light {
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--gold-hi);
+}
+
+.town-vehicle-badge.magic {
+  background: rgba(192, 132, 252, 0.16);
+  border-color: rgba(192, 132, 252, 0.5);
+  color: #c084fc;
+}
+
+.town-lb-mystats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.12), rgba(56, 189, 248, 0.08));
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  margin-bottom: 12px;
+}
+
+.town-lb-mycell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+}
+
+.town-lb-mylabel {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.town-lb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.town-lb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+}
+
+.town-lb-row.rank-gold {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.14), var(--bg-elev-2) 60%);
+}
+
+.town-lb-row.rank-silver {
+  border-color: rgba(203, 213, 225, 0.62);
+  background: linear-gradient(90deg, rgba(203, 213, 225, 0.12), var(--bg-elev-2) 60%);
+}
+
+.town-lb-row.rank-bronze {
+  border-color: rgba(217, 119, 6, 0.56);
+  background: linear-gradient(90deg, rgba(217, 119, 6, 0.12), var(--bg-elev-2) 60%);
+}
+
+.town-lb-medal {
+  width: 30px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--muted);
+  flex: none;
+}
+
+.town-lb-medal.rank-gold {
+  font-size: 20px;
+  color: #fbbf24;
+}
+
+.town-lb-medal.rank-silver {
+  font-size: 19px;
+}
+
+.town-lb-medal.rank-bronze {
+  font-size: 19px;
+}
+
+.town-lb-icon {
+  font-size: 24px;
+  flex: none;
+}
+
+.town-lb-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.town-lb-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.town-lb-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.town-lb-size strong {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--gold-hi);
+}
+
+.town-lb-size.small strong {
+  font-size: 15px;
+}
+
+.town-lb-size span {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+@media (max-width: 640px) {
+  .town-lb-mystats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 @media (max-width: 430px) {
   .town-minimap-box {
-    width: 154px;
-    bottom: 196px;
+    width: 150px;
+    top: 46px;
   }
 
   .town-minimap-box.collapsed {
-    bottom: 160px;
+    top: 46px;
   }
 
   .town-tp-btn {
     font-size: 10px;
+  }
+
+  .town-joystick {
+    width: 104px;
+    height: 104px;
+    left: 12px;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .town-mobile-actions {
+    right: 12px;
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
   }
 }

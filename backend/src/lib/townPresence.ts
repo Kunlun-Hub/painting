@@ -6,7 +6,12 @@ import { getDb } from '../db.js';
 import { isRequestOriginAllowed } from './csrf.js';
 import { currentUser } from './session.js';
 import { now } from './time.js';
-import { TOWN_EMOTE_KEYS, TOWN_WORLD } from './townCatalog.js';
+import {
+  getVehicleSpeedMultiplier,
+  TOWN_AVATAR_COLORS,
+  TOWN_EMOTE_KEYS,
+  TOWN_WORLD,
+} from './townCatalog.js';
 import type { TownWeatherState } from './townWeather.js';
 
 const WS_OPEN = 1;
@@ -20,7 +25,9 @@ const CHAT_COOLDOWN_MS = 2000;
 const EMOTE_COOLDOWN_MS = 1500;
 const TELEPORT_COOLDOWN_MS = 1200;
 const MAX_CHAT_LENGTH = 60;
-const MAX_MOVE_SPEED = 900; // px/s（前端常规移速约 240px/s，留出抖动缓冲）
+const MAX_MOVE_SPEED = 900; // px/s（前端常规移速约 240px/s，骑乘载具时按载具倍率动态放宽）
+const MSG_RATE_WINDOW_MS = 1000;
+const MAX_MSGS_PER_WINDOW = 40;
 
 export type TownDir = 'up' | 'down' | 'left' | 'right';
 
@@ -37,6 +44,8 @@ export interface TownPlayerState {
   title: string | null;
   aura: string | null;
   outfit: string | null;
+  fishingApparel: string | null;
+  vehicle: string | null;
   isGuest: boolean;
 }
 
@@ -46,6 +55,8 @@ export interface TownCosmeticSnapshot {
   title: string | null;
   aura: string | null;
   outfit: string | null;
+  fishingApparel?: string | null;
+  vehicle?: string | null;
 }
 
 interface TownClient {
@@ -60,6 +71,8 @@ interface TownClient {
   lastChatAt: number;
   lastEmoteAt: number;
   lastMessageAt: number;
+  msgWindowStart: number;
+  msgWindowCount: number;
 }
 
 function finiteClamp(value: unknown, min: number, max: number, fallback: number): number {
@@ -126,10 +139,11 @@ function sanitizeChat(raw: unknown): string {
   return Array.from(cleaned).slice(0, MAX_CHAT_LENGTH).join('');
 }
 
-function loadUserCosmetics(userId: number): TownCosmeticSnapshot {
+function loadUserCosmetics(userId: number): Required<TownCosmeticSnapshot> {
   const row = getDb()
     .prepare(
-      `SELECT avatar_color, equipped_hat, equipped_title, equipped_aura, equipped_outfit
+      `SELECT avatar_color, equipped_hat, equipped_title, equipped_aura, equipped_outfit,
+              equipped_fishing_apparel, equipped_vehicle, riding_vehicle
          FROM town_wallets
         WHERE user_id = ?`,
     )
@@ -140,6 +154,9 @@ function loadUserCosmetics(userId: number): TownCosmeticSnapshot {
         equipped_title: string | null;
         equipped_aura: string | null;
         equipped_outfit: string | null;
+        equipped_fishing_apparel: string | null;
+        equipped_vehicle: string | null;
+        riding_vehicle: number;
       }
     | undefined;
 
@@ -149,6 +166,8 @@ function loadUserCosmetics(userId: number): TownCosmeticSnapshot {
     title: row?.equipped_title ?? null,
     aura: row?.equipped_aura ?? null,
     outfit: row?.equipped_outfit ?? null,
+    fishingApparel: row?.equipped_fishing_apparel ?? null,
+    vehicle: row?.riding_vehicle && row.equipped_vehicle ? row.equipped_vehicle : null,
   };
 }
 
@@ -232,6 +251,8 @@ export class TownPresence {
           title: cosmetics.title,
           aura: cosmetics.aura,
           outfit: cosmetics.outfit,
+          fishingApparel: cosmetics.fishingApparel,
+          vehicle: cosmetics.vehicle,
           isGuest: false,
         },
         lastStateAt: 0,
@@ -239,13 +260,15 @@ export class TownPresence {
         lastChatAt: 0,
         lastEmoteAt: 0,
         lastMessageAt: now(),
+        msgWindowStart: now(),
+        msgWindowCount: 0,
       };
 
       this.clients.set(id, client);
       this.userClients.set(activeUser.id, client);
       this.dirty = true;
     } else {
-      // 游客只读观光会话：单 IP 最多 4 条连接
+      // 游客全员互相可见观光会话：单 IP 最多 4 条连接，禁止发言/表情
       const count = this.guestIpCounts.get(ip) ?? 0;
       if (count >= MAX_GUESTS_PER_IP) {
         this.fail(socket, 'GUEST_LIMIT', '当前网络观光连接过多，请稍后再试');
@@ -254,6 +277,10 @@ export class TownPresence {
       this.guestIpCounts.set(ip, count + 1);
 
       const id = `guest_${crypto.randomBytes(6).toString('hex')}`;
+      const guestTag = 1000 + crypto.randomInt(9000);
+      const guestColor = TOWN_AVATAR_COLORS[crypto.randomInt(TOWN_AVATAR_COLORS.length)];
+      const jitterX = (crypto.randomBytes(1)[0] - 128) * 0.45;
+      const jitterY = (crypto.randomBytes(1)[0] - 128) * 0.28;
       client = {
         id,
         socket,
@@ -263,16 +290,18 @@ export class TownPresence {
         player: {
           id,
           userId: null,
-          nickname: '观光游客',
-          x: TOWN_WORLD.spawnX,
-          y: TOWN_WORLD.spawnY,
+          nickname: `游客 #${guestTag}`,
+          x: Math.round(TOWN_WORLD.spawnX + jitterX),
+          y: Math.round(TOWN_WORLD.spawnY + jitterY),
           dir: 'down',
           moving: false,
-          avatarColor: '#94a3b8',
+          avatarColor: guestColor,
           hat: null,
           title: null,
           aura: null,
           outfit: null,
+          fishingApparel: null,
+          vehicle: null,
           isGuest: true,
         },
         lastStateAt: 0,
@@ -280,33 +309,42 @@ export class TownPresence {
         lastChatAt: 0,
         lastEmoteAt: 0,
         lastMessageAt: now(),
+        msgWindowStart: now(),
+        msgWindowCount: 0,
       };
       this.clients.set(id, client);
+      this.dirty = true;
     }
 
-    // 立即下发 joined 快照
+    // 立即下发 joined 快照（包含全部在线居民与游客）
     this.send(socket, {
       type: 'joined',
       selfId: client.id,
       isGuest: client.isGuest,
       self: { ...client.player },
-      players: this.residentPlayers(client.id),
+      players: this.allPlayers(client.id),
       onlineCount: this.clients.size,
       ...(this.getWeather ? { weather: this.getWeather() } : {}),
     });
 
-    if (!client.isGuest) {
-      this.broadcastAll(
-        { type: 'join', player: { ...client.player }, onlineCount: this.clients.size },
-        client.id,
-      );
-    }
+    this.broadcastAll(
+      { type: 'join', player: { ...client.player }, onlineCount: this.clients.size },
+      client.id,
+    );
 
     socket.on('message', (raw: unknown) => {
       if (this.clients.get(client.id) !== client) return;
+      const at = now();
+      if (at - client.msgWindowStart >= MSG_RATE_WINDOW_MS) {
+        client.msgWindowStart = at;
+        client.msgWindowCount = 0;
+      }
+      client.msgWindowCount += 1;
+      if (client.msgWindowCount > MAX_MSGS_PER_WINDOW) return;
+
       const message = decodeWsMessage(raw);
       if (!message) return;
-      client.lastMessageAt = now();
+      client.lastMessageAt = at;
 
       switch (message.type) {
         case 'ping':
@@ -335,7 +373,7 @@ export class TownPresence {
     socket.on('error', cleanup);
   }
 
-  /** 换装或换色后实时同步到全街区 */
+  /** 换装、穿戴钓获服饰、上下载具或换色后实时同步到全街区 */
   syncUserCosmetics(userId: number, cosmetics: TownCosmeticSnapshot): void {
     const client = this.userClients.get(userId);
     if (!client) return;
@@ -344,6 +382,12 @@ export class TownPresence {
     client.player.title = cosmetics.title;
     client.player.aura = cosmetics.aura;
     client.player.outfit = cosmetics.outfit;
+    if ('fishingApparel' in cosmetics) {
+      client.player.fishingApparel = cosmetics.fishingApparel ?? null;
+    }
+    if ('vehicle' in cosmetics) {
+      client.player.vehicle = cosmetics.vehicle ?? null;
+    }
     this.dirty = true;
     this.broadcastAll({ type: 'avatar_updated', player: { ...client.player } });
   }
@@ -421,7 +465,6 @@ export class TownPresence {
       const prev = this.guestIpCounts.get(client.ip) ?? 0;
       if (prev <= 1) this.guestIpCounts.delete(client.ip);
       else this.guestIpCounts.set(client.ip, prev - 1);
-      return;
     }
 
     if (!silentReplace) {
@@ -434,7 +477,6 @@ export class TownPresence {
   }
 
   private handleState(client: TownClient, message: Record<string, unknown>): void {
-    if (client.isGuest) return;
     const at = now();
     if (at - client.lastStateAt < STATE_MIN_INTERVAL) return;
 
@@ -457,8 +499,9 @@ export class TownPresence {
       if (isTeleport && at - client.lastTeleportAt >= TELEPORT_COOLDOWN_MS) {
         client.lastTeleportAt = at;
       } else {
+        const speedMult = client.isGuest ? 1 : getVehicleSpeedMultiplier(client.player.vehicle);
         const dtSec = Math.min(2, Math.max(0.05, (at - prevAt) / 1000));
-        const maxDist = Math.max(96, dtSec * MAX_MOVE_SPEED);
+        const maxDist = Math.max(96 * speedMult, dtSec * MAX_MOVE_SPEED * speedMult);
         if (dist > maxDist && dist > 0) {
           const ratio = maxDist / dist;
           nextX = client.player.x + dx * ratio;
@@ -550,10 +593,10 @@ export class TownPresence {
     });
   }
 
-  private residentPlayers(excludeId?: string): TownPlayerState[] {
+  private allPlayers(excludeId?: string): TownPlayerState[] {
     const list: TownPlayerState[] = [];
     for (const client of this.clients.values()) {
-      if (client.isGuest || client.id === excludeId) continue;
+      if (client.id === excludeId) continue;
       list.push({ ...client.player });
     }
     return list;
@@ -566,7 +609,7 @@ export class TownPresence {
 
     const payload = JSON.stringify({
       type: 'states',
-      players: this.residentPlayers(),
+      players: this.allPlayers(),
       onlineCount: this.clients.size,
     });
     for (const client of this.clients.values()) {

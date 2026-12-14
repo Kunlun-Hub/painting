@@ -364,12 +364,15 @@ export interface TownJobDef {
 
 export interface TownCosmeticDef {
   key: string;
-  category: 'hat' | 'title' | 'aura' | 'outfit';
+  category: 'hat' | 'title' | 'aura' | 'outfit' | 'vehicle';
   name: string;
   description: string;
   price: number;
   previewColor: string;
   badgeText?: string;
+  speedMultiplier?: number;
+  hasHeadlight?: boolean;
+  trailKind?: 'dust' | 'sparkle';
 }
 
 export interface TownTrackDef {
@@ -555,6 +558,59 @@ export interface TownBootstrapResponse {
   dailyWorkLimit: number;
 }
 
+export interface TownFishingTopCatch {
+  rank: number;
+  userId: number;
+  nickname: string;
+  itemKey: string;
+  name: string;
+  icon: string;
+  rarity: TownFishingRarity;
+  sizeCm: number;
+  caughtWeather: string | null;
+  caughtPeriod: string | null;
+  caughtAt: number;
+}
+
+export interface TownFishingSpeciesRecord {
+  itemKey: string;
+  name: string;
+  icon: string;
+  rarity: TownFishingRarity;
+  minCm: number | null;
+  maxCm: number | null;
+  recordSizeCm: number | null;
+  holderUserId: number | null;
+  holderNickname: string | null;
+  caughtAt: number | null;
+}
+
+export interface TownFishingCollectorEntry {
+  rank: number;
+  userId: number;
+  nickname: string;
+  unlockedCount: number;
+  totalCatalog: number;
+  totalCatches: number;
+  bestFishCm: number | null;
+}
+
+export interface TownFishingLeaderboardResponse {
+  ok: true;
+  topCatches: TownFishingTopCatch[];
+  speciesRecords: TownFishingSpeciesRecord[];
+  collectors: TownFishingCollectorEntry[];
+  myStats: {
+    bestFishCm: number | null;
+    bestFishName: string | null;
+    bestFishIcon: string | null;
+    unlockedCount: number;
+    totalCatalog: number;
+    totalCatches: number;
+    topCatchRank: number | null;
+  } | null;
+}
+
 export interface TownWallet {
   coins: number;
   total_earned: number;
@@ -564,6 +620,9 @@ export interface TownWallet {
   equipped_title: string | null;
   equipped_aura: string | null;
   equipped_outfit: string | null;
+  equipped_fishing_apparel: string | null;
+  equipped_vehicle: string | null;
+  riding_vehicle: boolean;
   avatar_color: string;
 }
 
@@ -972,6 +1031,9 @@ export const api = {
       title?: string | null;
       aura?: string | null;
       outfit?: string | null;
+      fishing_apparel?: string | null;
+      vehicle?: string | null;
+      riding?: boolean;
       avatar_color?: string;
     }) =>
       request<{
@@ -982,10 +1044,35 @@ export const api = {
           title: string | null;
           aura: string | null;
           outfit: string | null;
+          fishingApparel: string | null;
+          vehicle: string | null;
+          equippedVehicle: string | null;
+          ridingVehicle: boolean;
         };
       }>('/api/town/avatar/equip', {
         method: 'POST',
         body: JSON.stringify(input),
+      }),
+
+    toggleVehicle: (riding?: boolean) =>
+      request<{
+        ok: true;
+        vehicle: string | null;
+        riding: boolean;
+        equipped: {
+          avatarColor: string;
+          hat: string | null;
+          title: string | null;
+          aura: string | null;
+          outfit: string | null;
+          fishingApparel: string | null;
+          vehicle: string | null;
+          equippedVehicle: string | null;
+          ridingVehicle: boolean;
+        };
+      }>('/api/town/vehicle/toggle', {
+        method: 'POST',
+        body: JSON.stringify(riding === undefined ? {} : { riding }),
       }),
 
     applyBillboard: (
@@ -1040,7 +1127,30 @@ export const api = {
         body: JSON.stringify({ grade }),
       }),
 
+    fishingLeaderboard: () =>
+      request<TownFishingLeaderboardResponse>('/api/town/fishing/leaderboard'),
+
     inventory: () => request<TownInventoryResponse>('/api/town/inventory'),
+
+    equipInventoryItem: (id: number, equip = true) =>
+      request<{
+        ok: true;
+        itemId: number;
+        itemKey: string;
+        itemName: string;
+        equipped: {
+          avatarColor: string;
+          hat: string | null;
+          title: string | null;
+          aura: string | null;
+          outfit: string | null;
+          fishingApparel: string | null;
+          vehicle: string | null;
+        };
+      }>(`/api/town/inventory/${id}/equip`, {
+        method: 'POST',
+        body: JSON.stringify({ equip }),
+      }),
 
     recycleItem: (id: number) =>
       request<{
@@ -1050,6 +1160,7 @@ export const api = {
         earned: number;
         coins: number;
         total_earned: number;
+        unequippedFishingApparel?: boolean;
       }>(`/api/town/inventory/${id}/recycle`, { method: 'POST', body: '{}' }),
 
     recycleBatch: (input: { ids?: number[]; rarity?: TownFishingRarity }) =>
@@ -1060,6 +1171,7 @@ export const api = {
         earned: number;
         coins: number;
         total_earned: number;
+        unequippedFishingApparel?: boolean;
       }>('/api/town/inventory/recycle-batch', {
         method: 'POST',
         body: JSON.stringify(input),
@@ -1089,7 +1201,11 @@ export const api = {
     },
 
     createMarketListing: (input: { item_id: number; price_coins: number; note?: string }) =>
-      request<{ ok: true; listing: TownMarketListing }>('/api/town/market/listings', {
+      request<{
+        ok: true;
+        listing: TownMarketListing;
+        unequippedFishingApparel?: boolean;
+      }>('/api/town/market/listings', {
         method: 'POST',
         body: JSON.stringify(input),
       }),

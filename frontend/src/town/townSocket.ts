@@ -17,6 +17,8 @@ export interface TownRemotePlayer {
   title: string | null;
   aura: string | null;
   outfit: string | null;
+  fishingApparel: string | null;
+  vehicle: string | null;
   isGuest: boolean;
 }
 
@@ -129,7 +131,7 @@ export function createTownSocket(options: TownSocketOptions): TownSocketClient {
   };
 
   const sendStateNow = (teleport = false): void => {
-    if (!joined || isGuest || socket?.readyState !== WebSocket.OPEN) return;
+    if (!joined || socket?.readyState !== WebSocket.OPEN) return;
     const st = options.getState();
     send({
       type: 'state',

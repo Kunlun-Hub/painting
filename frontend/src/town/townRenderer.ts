@@ -25,11 +25,17 @@ import {
 } from './townMap';
 import { TOWN_TIME_PERIODS, TownWeatherLayer } from './townEnvironment';
 import type { TownDir } from './townSocket';
-import { drawStardewAvatar, getAvatarOverlayTopOffset } from './townAvatar';
+import { getAvatarOverlayTopOffset } from './townAvatar';
+import {
+  drawAvatarWithVehicle,
+  drawVehicleHeadlightCone,
+  getVehicleMeta,
+} from './townVehicle';
 import { TownSpriteBank, type TownSpriteKey } from './townSprites';
 
 export interface RenderAvatar {
   id: string;
+  userId?: number | null;
   nickname: string;
   x: number;
   y: number;
@@ -41,6 +47,8 @@ export interface RenderAvatar {
   titleLabel?: string | null;
   aura: string | null;
   outfit: string | null;
+  fishingApparel?: string | null;
+  vehicle?: string | null;
   isSelf?: boolean;
   isGuest?: boolean;
 }
@@ -280,8 +288,7 @@ function truncatedText(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
 }
 
 /**
- * 绘制星露谷 16-bit 手绘像素小人（街区主画布与装扮商店试穿台共用）
- * 24×34 像素蓝图 ×2 渲染，视觉身高约 54–58px（宽 32–36px），含四朝向行走帧、眨眼与 20 款装扮。
+ * 绘制星露谷 16-bit 手绘像素小人（含钓获限定服饰与骑乘载具，街区主画布与装扮商店试穿/试骑台共用）
  */
 export function drawPixelAvatar(
   ctx: CanvasRenderingContext2D,
@@ -289,12 +296,12 @@ export function drawPixelAvatar(
   y: number,
   avatar: Pick<
     RenderAvatar,
-    'dir' | 'moving' | 'avatarColor' | 'hat' | 'aura' | 'outfit' | 'isGuest'
+    'dir' | 'moving' | 'avatarColor' | 'hat' | 'aura' | 'outfit' | 'fishingApparel' | 'vehicle' | 'isGuest'
   >,
   now: number,
   scale = 1,
 ): void {
-  drawStardewAvatar(ctx, x, y, avatar, now, scale);
+  drawAvatarWithVehicle(ctx, x, y, avatar, now, scale);
 }
 
 interface DepthItem {
@@ -2136,25 +2143,58 @@ export class TownRenderer {
 
     drawPixelAvatar(ctx, avatar.x, avatar.y, avatar, now, 1);
 
-    // 称号 + 昵称（按 54–58px 新人物身高精准上移，不遮挡面部与帽子）
+    // 称号 + 昵称 + 游客轻标识（按人物与载具高度精准上移，不遮挡面部与帽子）
     ctx.textAlign = 'center';
-    let topY = avatar.y - getAvatarOverlayTopOffset(avatar.hat);
+    const vehicleExtra = getVehicleMeta(avatar.vehicle)?.overlayExtraTop ?? 0;
+    let topY = avatar.y - getAvatarOverlayTopOffset(avatar.hat) - vehicleExtra;
 
     ctx.font = '600 11px system-ui, sans-serif';
-    const nameW = ctx.measureText(avatar.nickname).width + 12;
+    const isGuestTag = Boolean(avatar.isGuest);
+    const displayName = avatar.nickname;
+    const tagText = '游客';
+    const nameTextW = ctx.measureText(displayName).width;
+    const tagW = isGuestTag ? 28 : 0;
+    const totalPillW = nameTextW + 12 + (isGuestTag ? tagW + 4 : 0);
+
     ctx.fillStyle = avatar.isSelf
       ? 'rgba(218, 96, 56, 0.95)'
-      : isNight
-        ? 'rgba(22, 18, 34, 0.86)'
-        : 'rgba(255, 251, 240, 0.94)';
-    roundRectPath(ctx, avatar.x - nameW / 2, topY - 14, nameW, 17, 8);
+      : isGuestTag
+        ? isNight
+          ? 'rgba(30, 36, 54, 0.88)'
+          : 'rgba(248, 244, 232, 0.94)'
+        : isNight
+          ? 'rgba(22, 18, 34, 0.86)'
+          : 'rgba(255, 251, 240, 0.94)';
+    roundRectPath(ctx, avatar.x - totalPillW / 2, topY - 14, totalPillW, 17, 8);
     ctx.fill();
-    ctx.strokeStyle = avatar.isSelf ? 'rgba(255, 248, 232, 0.7)' : 'rgba(47, 28, 22, 0.25)';
+    ctx.strokeStyle = avatar.isSelf
+      ? 'rgba(255, 248, 232, 0.7)'
+      : isGuestTag
+        ? 'rgba(148, 163, 184, 0.55)'
+        : 'rgba(47, 28, 22, 0.25)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = avatar.isSelf ? '#ffffff' : isNight ? '#f8f2e4' : '#2f1c16';
-    ctx.fillText(avatar.nickname, avatar.x, topY - 2);
+    if (isGuestTag) {
+      const tagX = avatar.x - totalPillW / 2 + 4;
+      ctx.fillStyle = avatar.isSelf
+        ? 'rgba(255, 255, 255, 0.24)'
+        : isNight
+          ? 'rgba(148, 163, 184, 0.28)'
+          : 'rgba(148, 163, 184, 0.26)';
+      roundRectPath(ctx, tagX, topY - 12, tagW, 13, 5);
+      ctx.fill();
+      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.fillStyle = avatar.isSelf ? '#fff8eb' : isNight ? '#cbd5e1' : '#475569';
+      ctx.fillText(tagText, tagX + tagW / 2, topY - 2.5);
+
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.fillStyle = avatar.isSelf ? '#ffffff' : isNight ? '#f1f5f9' : '#334155';
+      ctx.fillText(displayName, tagX + tagW + 4 + nameTextW / 2, topY - 2);
+    } else {
+      ctx.fillStyle = avatar.isSelf ? '#ffffff' : isNight ? '#f8f2e4' : '#2f1c16';
+      ctx.fillText(displayName, avatar.x, topY - 2);
+    }
     topY -= 18;
 
     if (avatar.titleLabel) {
@@ -2320,6 +2360,20 @@ export class TownRenderer {
         ctx.arc(fx, fy, 11, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // 5. 载具夜间前大灯暖白光锥与老爷车尾灯红光
+    for (const avatar of frame.avatars) {
+      if (!avatar.vehicle) continue;
+      if (
+        avatar.x < camX - 160 ||
+        avatar.x > camX + viewW + 160 ||
+        avatar.y < camY - 160 ||
+        avatar.y > camY + viewH + 160
+      ) {
+        continue;
+      }
+      drawVehicleHeadlightCone(ctx, avatar.x, avatar.y, avatar.dir, avatar.vehicle, lightStrength);
     }
 
     ctx.restore();

@@ -470,4 +470,257 @@ describe('2D 街区动态天气引擎、钓鱼目录与跳蚤市场全栈测试'
     });
     assert.equal(extraRes.statusCode, 409);
   });
+
+  it('钓获限定服饰穿戴校验、防白嫖回收/上架自动卸下、集市买入后可穿戴', async () => {
+    const alice = createUserWithSession('WearAlice', 'wear-alice@example.com');
+    const bob = createUserWithSession('WearBob', 'wear-bob@example.com');
+    const db = getDb();
+    const ts = Date.now();
+
+    // 给 Bob 充值足够街区币
+    db.prepare(
+      `INSERT INTO town_wallets (user_id, coins, total_earned, checkin_streak, avatar_color, updated_at)
+       VALUES (?, 500, 500, 0, '#4ea8de', ?)`,
+    ).run(bob.id, ts);
+
+    // 未持有时尝试穿戴钓获服饰 -> 403
+    const unownedEquip = await app.inject({
+      method: 'POST',
+      url: '/api/town/avatar/equip',
+      headers: { cookie: alice.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { fishing_apparel: 'apparel_silk_shawl' },
+    });
+    assert.equal(unownedEquip.statusCode, 403);
+
+    // 给 Alice 发 2 件同款绣花丝绸披肩 + 1 件像素帆布鞋
+    const insItem = db.prepare(
+      `INSERT INTO town_inventory_items
+         (user_id, item_key, category, rarity, name, icon, description, size_cm, recycle_price, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'desc', NULL, ?, 'owned', ?, ?)`,
+    );
+    const shawl1Id = Number(
+      insItem.run(alice.id, 'apparel_silk_shawl', 'apparel', 'epic', '绣花丝绸披肩', '🧣', 150, ts, ts)
+        .lastInsertRowid,
+    );
+    const shawl2Id = Number(
+      insItem.run(alice.id, 'apparel_silk_shawl', 'apparel', 'epic', '绣花丝绸披肩', '🧣', 150, ts, ts)
+        .lastInsertRowid,
+    );
+    const sneakersId = Number(
+      insItem.run(alice.id, 'apparel_pixel_sneakers', 'apparel', 'uncommon', '像素帆布鞋', '👟', 36, ts, ts)
+        .lastInsertRowid,
+    );
+
+    // 穿戴第一件披肩
+    const eq1 = await app.inject({
+      method: 'POST',
+      url: `/api/town/inventory/${shawl1Id}/equip`,
+      headers: { cookie: alice.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { equip: true },
+    });
+    assert.equal(eq1.statusCode, 200);
+    assert.equal(
+      (eq1.json() as { equipped: { fishingApparel: string | null } }).equipped.fishingApparel,
+      'apparel_silk_shawl',
+    );
+
+    // 回收其中 1 件披肩（还剩 shawl2Id）：应继续保持穿戴！
+    const recFirst = await app.inject({
+      method: 'POST',
+      url: `/api/town/inventory/${shawl1Id}/recycle`,
+      headers: { cookie: alice.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(recFirst.statusCode, 200);
+    assert.equal((recFirst.json() as { unequippedFishingApparel: boolean }).unequippedFishingApparel, false);
+
+    // 把最后 1 件披肩上架到跳蚤市场：原子自动脱下！
+    const listLast = await app.inject({
+      method: 'POST',
+      url: '/api/town/market/listings',
+      headers: { cookie: alice.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { item_id: shawl2Id, price_coins: 200, note: '九成新披肩' },
+    });
+    assert.equal(listLast.statusCode, 200);
+    const listBody = listLast.json() as {
+      listing: { id: number };
+      unequippedFishingApparel: boolean;
+    };
+    assert.equal(listBody.unequippedFishingApparel, true);
+
+    const meAfterList = await app.inject({
+      method: 'GET',
+      url: '/api/town/me',
+      headers: { cookie: alice.cookie },
+    });
+    assert.equal(
+      (meAfterList.json() as { wallet: { equipped_fishing_apparel: string | null } }).wallet
+        .equipped_fishing_apparel,
+      null,
+    );
+
+    // Bob 从跳蚤市场买下披肩后，可直接穿戴上身
+    const bobBuy = await app.inject({
+      method: 'POST',
+      url: `/api/town/market/listings/${listBody.listing.id}/buy`,
+      headers: { cookie: bob.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(bobBuy.statusCode, 200);
+
+    const bobEquip = await app.inject({
+      method: 'POST',
+      url: `/api/town/inventory/${shawl2Id}/equip`,
+      headers: { cookie: bob.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { equip: true },
+    });
+    assert.equal(bobEquip.statusCode, 200);
+    assert.equal(
+      (bobEquip.json() as { equipped: { fishingApparel: string | null } }).equipped.fishingApparel,
+      'apparel_silk_shawl',
+    );
+
+    // Alice 穿戴像素帆布鞋后，批量回收 common/uncommon 时自动脱下
+    const eqSneak = await app.inject({
+      method: 'POST',
+      url: `/api/town/inventory/${sneakersId}/equip`,
+      headers: { cookie: alice.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { equip: true },
+    });
+    assert.equal(eqSneak.statusCode, 200);
+
+    const batchRec = await app.inject({
+      method: 'POST',
+      url: '/api/town/inventory/recycle-batch',
+      headers: { cookie: alice.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { rarity: 'uncommon' },
+    });
+    assert.equal(batchRec.statusCode, 200);
+    assert.equal((batchRec.json() as { unequippedFishingApparel: boolean }).unequippedFishingApparel, true);
+  });
+
+  it('全站鱼王排行榜公开只读：返回单尾鱼王、12 种鱼类纪录、钓鱼达人榜与登录态个人统计', async () => {
+    const king = createUserWithSession('FishKingUser', 'fish-king@example.com');
+    const challenger = createUserWithSession('FishChallenger', 'fish-chal@example.com');
+    const db = getDb();
+    const ts = Date.now();
+    const today = beijingDayKey(ts);
+
+    const insLog = db.prepare(
+      `INSERT INTO town_fishing_logs
+         (user_id, item_key, category, rarity, size_cm, day_key, caught_weather, caught_period, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insLog.run(king.id, 'fish_dragon_koi', 'fish', 'legendary', 146, today, 'storm', 'night', ts - 3000);
+    insLog.run(king.id, 'fish_storm_eel', 'fish', 'epic', 108, today, 'rain', 'dusk', ts - 2000);
+    insLog.run(king.id, 'antique_jade_pendant', 'antique', 'legendary', null, today, 'fog', 'night', ts - 1500);
+    insLog.run(challenger.id, 'fish_dragon_koi', 'fish', 'legendary', 120, today, 'rain', 'day', ts - 1000);
+
+    // 游客免登录即可查看完整排行榜（myStats 为 null）
+    const guestBoard = await app.inject({ method: 'GET', url: '/api/town/fishing/leaderboard' });
+    assert.equal(guestBoard.statusCode, 200);
+    const gb = guestBoard.json() as {
+      ok: boolean;
+      topCatches: Array<{ rank: number; nickname: string; sizeCm: number; itemKey: string }>;
+      speciesRecords: Array<{ itemKey: string; recordSizeCm: number | null; holderNickname: string | null }>;
+      collectors: Array<{ rank: number; nickname: string; unlockedCount: number }>;
+      myStats: unknown;
+    };
+    assert.equal(gb.ok, true);
+    assert.equal(gb.myStats, null);
+    assert.equal(gb.topCatches[0].nickname, 'FishKingUser');
+    assert.equal(gb.topCatches[0].sizeCm, 146);
+    assert.equal(gb.speciesRecords.length, 12);
+    const dragonRec = gb.speciesRecords.find((s) => s.itemKey === 'fish_dragon_koi');
+    assert.equal(dragonRec?.recordSizeCm, 146);
+    assert.equal(dragonRec?.holderNickname, 'FishKingUser');
+    assert.ok(gb.collectors.some((c) => c.nickname === 'FishKingUser' && c.unlockedCount >= 3));
+
+    // 已登录用户可获取 myStats
+    const authBoard = await app.inject({
+      method: 'GET',
+      url: '/api/town/fishing/leaderboard',
+      headers: { cookie: king.cookie },
+    });
+    assert.equal(authBoard.statusCode, 200);
+    const ab = authBoard.json() as {
+      myStats: { bestFishCm: number; topCatchRank: number; unlockedCount: number };
+    };
+    assert.equal(ab.myStats.bestFishCm, 146);
+    assert.equal(ab.myStats.topCatchRank, 1);
+    assert.ok(ab.myStats.unlockedCount >= 3);
+  });
+
+  it('街区载具购买、装备与一键上下车切换完整流程', async () => {
+    const driver = createUserWithSession('TownDriver', 'town-driver@example.com');
+
+    // 未拥有载具直接上车返回 400
+    const noVehicle = await app.inject({
+      method: 'POST',
+      url: '/api/town/vehicle/toggle',
+      headers: { cookie: driver.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { riding: true },
+    });
+    assert.equal(noVehicle.statusCode, 400);
+
+    // 初始 100 币可以直接买下 80 币的街头像素滑板！
+    const buySkate = await app.inject({
+      method: 'POST',
+      url: '/api/town/shop/buy',
+      headers: { cookie: driver.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { item_key: 'vehicle_skateboard' },
+    });
+    assert.equal(buySkate.statusCode, 200);
+    assert.equal((buySkate.json() as { coins: number }).coins, 20);
+
+    // 装备载具默认自动进入骑乘状态
+    const equipVeh = await app.inject({
+      method: 'POST',
+      url: '/api/town/avatar/equip',
+      headers: { cookie: driver.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { vehicle: 'vehicle_skateboard' },
+    });
+    assert.equal(equipVeh.statusCode, 200);
+    const eqBody = equipVeh.json() as {
+      equipped: { vehicle: string | null; equippedVehicle: string | null; ridingVehicle: boolean };
+    };
+    assert.equal(eqBody.equipped.vehicle, 'vehicle_skateboard');
+    assert.equal(eqBody.equipped.equippedVehicle, 'vehicle_skateboard');
+    assert.equal(eqBody.equipped.ridingVehicle, true);
+
+    // 一键下车
+    const dismount = await app.inject({
+      method: 'POST',
+      url: '/api/town/vehicle/toggle',
+      headers: { cookie: driver.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(dismount.statusCode, 200);
+    const dmBody = dismount.json() as { vehicle: string | null; riding: boolean; equipped: { vehicle: string | null } };
+    assert.equal(dmBody.vehicle, 'vehicle_skateboard');
+    assert.equal(dmBody.riding, false);
+    assert.equal(dmBody.equipped.vehicle, null);
+
+    // 再次一键上车
+    const remount = await app.inject({
+      method: 'POST',
+      url: '/api/town/vehicle/toggle',
+      headers: { cookie: driver.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(remount.statusCode, 200);
+    assert.equal((remount.json() as { riding: boolean }).riding, true);
+
+    // /api/town/me 正确持久化载具与骑乘态
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/town/me',
+      headers: { cookie: driver.cookie },
+    });
+    const meWallet = (meRes.json() as {
+      wallet: { equipped_vehicle: string | null; riding_vehicle: boolean };
+    }).wallet;
+    assert.equal(meWallet.equipped_vehicle, 'vehicle_skateboard');
+    assert.equal(meWallet.riding_vehicle, true);
+  });
 });
