@@ -23,6 +23,7 @@ import {
   type TreeDef,
 } from './townMap';
 import type { TownDir } from './townSocket';
+import { drawStardewAvatar, getAvatarOverlayTopOffset } from './townAvatar';
 import { TownSpriteBank, type TownSpriteKey } from './townSprites';
 
 export interface RenderAvatar {
@@ -219,22 +220,6 @@ function parseHex(hex: string): { r: number; g: number; b: number } {
   };
 }
 
-function mixHex(hex: string, target: string, amount: number): string {
-  const a = parseHex(hex);
-  const b = parseHex(target);
-  const t = Math.max(0, Math.min(1, amount));
-  const r = Math.round(a.r + (b.r - a.r) * t);
-  const g = Math.round(a.g + (b.g - a.g) * t);
-  const bl = Math.round(a.b + (b.b - a.b) * t);
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl
-    .toString(16)
-    .padStart(2, '0')}`;
-}
-
-function shadeHex(hex: string, amount: number): string {
-  return amount >= 0 ? mixHex(hex, '#ffffff', amount) : mixHex(hex, '#000000', -amount);
-}
-
 function hexAlpha(hex: string, alpha: number): string {
   const { r, g, b } = parseHex(hex);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
@@ -283,8 +268,8 @@ function truncatedText(ctx: CanvasRenderingContext2D, text: string, maxWidth: nu
 }
 
 /**
- * 绘制星露谷 16-bit 质感像素小人（街区主画布与装扮商店试穿台共用）：
- * 暖棕像素描边 + 层次发丝与高光 + 四方向清晰行走动作 + 20 款装扮精修
+ * 绘制星露谷 16-bit 手绘像素小人（街区主画布与装扮商店试穿台共用）
+ * 24×34 像素蓝图 ×2 渲染，视觉身高约 54–58px（宽 32–36px），含四朝向行走帧、眨眼与 20 款装扮。
  */
 export function drawPixelAvatar(
   ctx: CanvasRenderingContext2D,
@@ -297,469 +282,7 @@ export function drawPixelAvatar(
   now: number,
   scale = 1,
 ): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scale, scale);
-
-  const phase = avatar.moving ? Math.sin(now * 0.015) : 0;
-  const bounce = avatar.moving ? Math.abs(phase) * -3.0 : Math.sin(now * 0.0032) * -0.7;
-  const isSide = avatar.dir === 'left' || avatar.dir === 'right';
-  const sideFlip = avatar.dir === 'left' ? -1 : 1;
-
-  // 1. 脚下光环 Aura
-  if (avatar.aura) {
-    drawAura(ctx, avatar.aura, now);
-  }
-
-  // 2. 柔和暖色调地面阴影
-  ctx.fillStyle = 'rgba(47, 28, 22, 0.28)';
-  ctx.beginPath();
-  ctx.ellipse(0, 12.5, 13.5, 5.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // 3. 腿部与棕色靴子（四方向行走帧）
-  const strideL = avatar.moving ? phase * 3.8 : 0;
-  const strideR = avatar.moving ? -phase * 3.8 : 0;
-  const pantsColor = '#46536b';
-  const bootColor = '#6b3e26';
-  const bootHi = '#8c5636';
-
-  if (isSide) {
-    // 侧面行走前后交叉步
-    const backX = -2.5 + strideR * 0.7;
-    const frontX = -2.5 + strideL * 0.7;
-    const backY = 4 + Math.max(0, -strideR * 0.5);
-    const frontY = 4 + Math.max(0, -strideL * 0.5);
-
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(backX - 1, backY, 7, 9);
-    ctx.fillStyle = shadeHex(pantsColor, -0.18);
-    ctx.fillRect(backX, backY, 5, 5);
-    ctx.fillStyle = shadeHex(bootColor, -0.15);
-    ctx.fillRect(backX, backY + 5, 5.5, 3);
-
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(frontX - 1, frontY, 7, 9);
-    ctx.fillStyle = pantsColor;
-    ctx.fillRect(frontX, frontY, 5, 5);
-    ctx.fillStyle = bootColor;
-    ctx.fillRect(frontX, frontY + 5, 5.5, 3);
-    ctx.fillStyle = bootHi;
-    ctx.fillRect(frontX + (sideFlip > 0 ? 1 : 0), frontY + 5, 2, 1.5);
-  } else {
-    const leftLegY = 4.5 + Math.max(0, strideL * 0.85);
-    const rightLegY = 4.5 + Math.max(0, strideR * 0.85);
-
-    for (const [lx, ly] of [
-      [-7, leftLegY],
-      [2, rightLegY],
-    ]) {
-      ctx.fillStyle = OUTLINE;
-      ctx.fillRect(lx - 1, ly, 7, 8.5);
-      ctx.fillStyle = pantsColor;
-      ctx.fillRect(lx, ly, 5, 4.5);
-      ctx.fillStyle = bootColor;
-      ctx.fillRect(lx, ly + 4.5, 5, 3);
-      ctx.fillStyle = bootHi;
-      ctx.fillRect(lx + 1, ly + 4.5, 2, 1.2);
-    }
-  }
-
-  ctx.translate(0, bounce);
-
-  // 4. 身体与手臂（星露谷农夫/村民质感层次着色）
-  const baseBody = avatar.isGuest ? '#8fa0b5' : avatar.avatarColor || '#e07a5f';
-  const bodyLight = shadeHex(baseBody, 0.22);
-  const bodyDark = shadeHex(baseBody, -0.22);
-  const skinBase = '#fbdcb8';
-  const skinShadow = '#e6b88e';
-
-  // 后臂（侧面或摆动）
-  const armSwing = avatar.moving ? phase * 2.8 : 0;
-  if (!isSide) {
-    // 左右双臂
-    for (const [ax, ay] of [
-      [-12.5, -5.5 + armSwing * 0.65],
-      [9.5, -5.5 - armSwing * 0.65],
-    ]) {
-      ctx.fillStyle = OUTLINE;
-      roundRectPath(ctx, ax - 1, ay - 1, 5.5, 11.5, 2.5);
-      ctx.fill();
-      ctx.fillStyle = ax < 0 ? bodyLight : bodyDark;
-      roundRectPath(ctx, ax, ay, 3.5, 7.5, 1.5);
-      ctx.fill();
-      ctx.fillStyle = skinBase;
-      ctx.fillRect(ax + 0.5, ay + 7, 2.5, 2.5);
-    }
-  }
-
-  // 躯干底色
-  const torsoW = isSide ? 15 : 19;
-  const torsoX = -torsoW / 2;
-  ctx.fillStyle = baseBody;
-  roundRectPath(ctx, torsoX, -8.5, torsoW, 15.5, 4);
-  ctx.fill();
-
-  // 躯干左上受光 + 右下压暗 + 腰带细节
-  ctx.save();
-  roundRectPath(ctx, torsoX, -8.5, torsoW, 15.5, 4);
-  ctx.clip();
-  ctx.fillStyle = bodyLight;
-  ctx.fillRect(torsoX, -8.5, 4.5, 15.5);
-  ctx.fillStyle = bodyDark;
-  ctx.fillRect(torsoX + torsoW - 4.5, -8.5, 4.5, 15.5);
-  // 领口与腰带
-  ctx.fillStyle = '#fff5e4';
-  ctx.fillRect(-3.5, -8.5, 7, 2.5);
-  ctx.fillStyle = '#5c3820';
-  ctx.fillRect(torsoX, 3.2, torsoW, 2.4);
-  ctx.fillStyle = '#f2c14e';
-  ctx.fillRect(-1.5, 3.2, 3, 2.4);
-
-  // 服饰 Outfit 覆盖层
-  drawOutfit(ctx, avatar.outfit, isSide);
-  ctx.restore();
-
-  // 躯干暖棕像素描边
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 1.6;
-  roundRectPath(ctx, torsoX, -8.5, torsoW, 15.5, 4);
-  ctx.stroke();
-
-  // 侧面前景摆动手臂
-  if (isSide) {
-    const fx = sideFlip * 1.2 + armSwing * 0.7;
-    ctx.fillStyle = OUTLINE;
-    roundRectPath(ctx, fx - 2.6, -5.5, 5.4, 11.5, 2.4);
-    ctx.fill();
-    ctx.fillStyle = bodyLight;
-    roundRectPath(ctx, fx - 1.6, -4.5, 3.4, 7.5, 1.5);
-    ctx.fill();
-    ctx.fillStyle = skinBase;
-    ctx.fillRect(fx - 1.2, 2.5, 2.4, 2.4);
-  }
-
-  // 5. 像素头部（暖色调皮肤 + 脸颊层次）
-  const headW = isSide ? 17.5 : 19.5;
-  const headX = -headW / 2;
-  ctx.fillStyle = skinBase;
-  roundRectPath(ctx, headX, -25.5, headW, 17.5, 5.5);
-  ctx.fill();
-
-  ctx.save();
-  roundRectPath(ctx, headX, -25.5, headW, 17.5, 5.5);
-  ctx.clip();
-  // 下颌微阴影与左上柔光
-  ctx.fillStyle = skinShadow;
-  ctx.fillRect(headX, -10.5, headW, 3);
-  ctx.fillStyle = 'rgba(255, 250, 240, 0.45)';
-  ctx.fillRect(headX + 2, -23.5, 5, 4);
-  ctx.restore();
-
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 1.6;
-  roundRectPath(ctx, headX, -25.5, headW, 17.5, 5.5);
-  ctx.stroke();
-
-  // 6. 层次头发（星露谷标志性暖棕/深栗色发簇 + 刘海 + 高光带）
-  const hairBase = avatar.isGuest ? '#5a6678' : '#4a2e22';
-  const hairDark = avatar.isGuest ? '#3b4454' : '#321e16';
-  const hairHi = avatar.isGuest ? '#7e8ca1' : '#734a35';
-
-  if (avatar.dir === 'up') {
-    // 背面完整后发
-    ctx.fillStyle = hairBase;
-    roundRectPath(ctx, headX - 0.8, -26.5, headW + 1.6, 17.5, 5.5);
-    ctx.fill();
-    ctx.fillStyle = hairDark;
-    ctx.fillRect(headX + 1, -13, headW - 2, 4);
-    ctx.fillStyle = hairHi;
-    ctx.fillRect(-5.5, -23.5, 11, 2.4);
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.6;
-    roundRectPath(ctx, headX - 0.8, -26.5, headW + 1.6, 17.5, 5.5);
-    ctx.stroke();
-  } else {
-    // 顶发 + 鬓角
-    ctx.fillStyle = hairBase;
-    roundRectPath(ctx, headX - 1, -26.8, headW + 2, 9.2, 4.5);
-    ctx.fill();
-    // 鬓角侧发
-    if (isSide) {
-      const backHairX = sideFlip > 0 ? headX - 0.6 : headX + headW - 5.4;
-      ctx.fillRect(backHairX, -22, 6, 11.5);
-    } else {
-      ctx.fillRect(headX - 0.8, -21, 3.2, 8.5);
-      ctx.fillRect(headX + headW - 2.4, -21, 3.2, 8.5);
-    }
-    // 锯齿状像素刘海
-    ctx.fillRect(-6, -19.5, 4, 2.8);
-    ctx.fillRect(-1.5, -19.5, 4.5, 3.4);
-    ctx.fillRect(4, -19.5, 3.5, 2.4);
-    // 暖阳光泽高光带
-    ctx.fillStyle = hairHi;
-    ctx.fillRect(-5.5, -24.5, 9.5, 2.2);
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.4;
-    roundRectPath(ctx, headX - 1, -26.8, headW + 2, 9.2, 4.5);
-    ctx.stroke();
-
-    // 7. 朝向表情（清澈像素眼睛 + 高光点 + 暖粉腮红）
-    if (isSide) {
-      const ex = sideFlip * 3.4;
-      ctx.fillStyle = OUTLINE;
-      ctx.fillRect(ex - 1.2, -16.5, 2.6, 3.8);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(ex - 0.9, -16.2, 1.1, 1.2);
-      ctx.fillStyle = 'rgba(235, 114, 134, 0.55)';
-      ctx.fillRect(ex - sideFlip * 1.4 - 1.2, -12.4, 2.8, 1.6);
-    } else {
-      ctx.fillStyle = OUTLINE;
-      ctx.fillRect(-5.0, -16.5, 2.8, 3.8);
-      ctx.fillRect(2.2, -16.5, 2.8, 3.8);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(-4.6, -16.2, 1.1, 1.2);
-      ctx.fillRect(2.6, -16.2, 1.1, 1.2);
-      // 暖腮红
-      ctx.fillStyle = 'rgba(235, 114, 134, 0.52)';
-      ctx.fillRect(-7.5, -12.4, 2.8, 1.6);
-      ctx.fillRect(4.7, -12.4, 2.8, 1.6);
-    }
-  }
-
-  // 8. 头顶帽子 Hat
-  if (avatar.hat) {
-    drawHat(ctx, avatar.hat, now, avatar.dir);
-  }
-
-  ctx.restore();
-}
-
-function drawAura(ctx: CanvasRenderingContext2D, aura: string, now: number): void {
-  const pulse = 0.65 + 0.35 * Math.sin(now * 0.005);
-  ctx.save();
-  if (aura === 'aura_gold') {
-    ctx.strokeStyle = `rgba(251, 191, 36, ${0.8 * pulse})`;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.ellipse(0, 11.5, 21, 9.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = `rgba(251, 191, 36, ${0.2 * pulse})`;
-    ctx.fill();
-    for (let i = 0; i < 4; i += 1) {
-      const a = now * 0.002 + (i * Math.PI) / 2;
-      ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(Math.cos(a) * 20 - 1.5, 11 + Math.sin(a) * 9 - 1.5, 3, 3);
-    }
-  } else if (aura === 'aura_neon') {
-    ctx.strokeStyle = `rgba(192, 132, 252, ${0.88 * pulse})`;
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.ellipse(0, 11.5, 19 + pulse * 3, 8.5 + pulse, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = `rgba(244, 114, 182, ${0.65 * pulse})`;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.ellipse(0, 11.5, 15, 6.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  } else if (aura === 'aura_star') {
-    ctx.strokeStyle = 'rgba(253, 224, 71, 0.58)';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.ellipse(0, 11.5, 19.5, 8.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let i = 0; i < 5; i += 1) {
-      const angle = now * 0.0024 + (i * Math.PI * 2) / 5;
-      const sx = Math.cos(angle) * 19.5;
-      const sy = 11.5 + Math.sin(angle) * 8.5;
-      ctx.fillStyle = '#fef08a';
-      ctx.fillRect(sx - 2, sy - 2, 4, 4);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx - 0.8, sy - 0.8, 1.6, 1.6);
-    }
-  } else if (aura === 'aura_sakura') {
-    ctx.strokeStyle = 'rgba(249, 168, 212, 0.35)';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.ellipse(0, 11.5, 18, 7.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let i = 0; i < 6; i += 1) {
-      const a = now * 0.0018 + i * 1.05;
-      const px = Math.cos(a) * 18.5;
-      const py = 7 + Math.sin(a * 1.3) * 7.5;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(249, 168, 212, 0.92)' : 'rgba(255, 241, 246, 0.9)';
-      ctx.fillRect(px - 2, py - 1.5, 4, 3);
-    }
-  } else if (aura === 'aura_spark') {
-    ctx.strokeStyle = `rgba(34, 211, 238, ${0.84 * pulse})`;
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.ellipse(0, 11.5, 19, 8.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    for (let i = 0; i < 3; i += 1) {
-      const a = -now * 0.003 + (i * Math.PI * 2) / 3;
-      ctx.fillStyle = '#a5f3fc';
-      ctx.fillRect(Math.cos(a) * 19 - 1.5, 11.5 + Math.sin(a) * 8.5 - 1.5, 3, 3);
-    }
-  }
-  ctx.restore();
-}
-
-function drawOutfit(ctx: CanvasRenderingContext2D, outfit: string | null, isSide: boolean): void {
-  if (!outfit) return;
-  const hw = isSide ? 7.5 : 9.5;
-  if (outfit === 'outfit_apron') {
-    // 手工帆布画家围裙 + 颜料斑点与肩带
-    ctx.fillStyle = '#faf5ea';
-    ctx.fillRect(-6, -5, 12, 12);
-    ctx.fillStyle = '#d6c6ad';
-    ctx.fillRect(-5, -8.5, 2, 4);
-    ctx.fillRect(3, -8.5, 2, 4);
-    ctx.fillRect(-6, 1, 12, 1);
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(-3.5, 2, 2.5, 2.5);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(1.5, 3, 2.5, 2.5);
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(-0.5, -2, 2, 2);
-  } else if (outfit === 'outfit_barista') {
-    // 暖棕咖啡师马甲 + 奶油衬衫 + 红领结
-    ctx.fillStyle = '#6d3c1e';
-    ctx.fillRect(-hw, -7.5, hw * 2, 14.5);
-    ctx.fillStyle = '#8b512c';
-    ctx.fillRect(-hw + 1, -7.5, 3.5, 14);
-    ctx.fillStyle = '#fef3c7';
-    ctx.fillRect(-2.5, -8, 5, 7);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(-3.5, -5.5, 7, 2.2);
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(-0.8, -5.2, 1.6, 1.6);
-  } else if (outfit === 'outfit_hoodie') {
-    // 复古绿拼布连帽卫衣 + 奶油口袋与抽绳
-    ctx.fillStyle = '#2d8a5c';
-    ctx.fillRect(-hw, -7.5, hw * 2, 14.5);
-    ctx.fillStyle = '#43aa74';
-    ctx.fillRect(-hw, -7.5, 4, 14.5);
-    ctx.fillStyle = '#ecfdf5';
-    ctx.fillRect(-5, 0.5, 10, 4.5);
-    ctx.fillRect(-2.5, -6, 1.2, 4.5);
-    ctx.fillRect(1.3, -6, 1.2, 4.5);
-  } else if (outfit === 'outfit_cyber') {
-    // 机能夹克 + 霓虹滚边
-    ctx.fillStyle = '#2b285c';
-    ctx.fillRect(-hw, -8, hw * 2, 15);
-    ctx.fillStyle = '#22d3ee';
-    ctx.fillRect(-hw, -6, 2.2, 12);
-    ctx.fillRect(hw - 2.2, -6, 2.2, 12);
-    ctx.fillStyle = '#f472b6';
-    ctx.fillRect(-3.5, -3.5, 7, 2.2);
-    ctx.fillStyle = '#a5f3fc';
-    ctx.fillRect(-2, 1, 4, 1.5);
-  } else if (outfit === 'outfit_tuxedo') {
-    // 展厅礼服 + 白衬衫 + 金领结
-    ctx.fillStyle = '#1b1d2b';
-    ctx.fillRect(-hw, -8, hw * 2, 15);
-    ctx.fillStyle = '#fffdf7';
-    ctx.fillRect(-3.2, -8, 6.4, 10.5);
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(-3.4, -6, 6.8, 2.4);
-    ctx.fillStyle = '#e8734a';
-    ctx.fillRect(-1, -1.5, 2, 2);
-  }
-}
-
-function drawHat(ctx: CanvasRenderingContext2D, hat: string, now: number, dir: TownDir): void {
-  if (hat === 'hat_sprout') {
-    const sway = Math.sin(now * 0.006) * 1.4;
-    ctx.fillStyle = OUTLINE;
-    ctx.fillRect(-1.8, -32.5, 3.6, 7);
-    ctx.fillStyle = '#228b3b';
-    ctx.fillRect(-1, -31.5, 2, 6);
-    // 左叶
-    ctx.fillStyle = OUTLINE;
-    roundRectPath(ctx, -7.5 + sway, -35, 7, 4.6, 2);
-    ctx.fill();
-    ctx.fillStyle = '#65c452';
-    roundRectPath(ctx, -6.5 + sway, -34, 5, 2.6, 1);
-    ctx.fill();
-    // 右叶
-    ctx.fillStyle = OUTLINE;
-    roundRectPath(ctx, 0.5 + sway, -36, 7, 4.6, 2);
-    ctx.fill();
-    ctx.fillStyle = '#8ee06b';
-    roundRectPath(ctx, 1.5 + sway, -35, 5, 2.6, 1);
-    ctx.fill();
-  } else if (hat === 'hat_beret') {
-    // 经典星露谷画家斜戴红贝雷
-    ctx.fillStyle = '#c83028';
-    roundRectPath(ctx, -11.5, -31.5, 23, 8.2, 4.5);
-    ctx.fill();
-    ctx.fillStyle = '#ee5d4d';
-    roundRectPath(ctx, -9, -30.5, 12, 3, 2);
-    ctx.fill();
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.5;
-    roundRectPath(ctx, -11.5, -31.5, 23, 8.2, 4.5);
-    ctx.stroke();
-    ctx.fillStyle = '#7f1d1d';
-    ctx.fillRect(-2, -33.5, 4, 2.6);
-  } else if (hat === 'hat_cat_ears') {
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = '#f472b6';
-      ctx.beginPath();
-      ctx.moveTo(side * 9.5, -24);
-      ctx.lineTo(side * 6.5, -34.5);
-      ctx.lineTo(side * 2, -25);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.fillStyle = '#fce7f3';
-      ctx.beginPath();
-      ctx.moveTo(side * 7.5, -25.5);
-      ctx.lineTo(side * 6.2, -31.2);
-      ctx.lineTo(side * 3.8, -26);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else if (hat === 'hat_visor') {
-    if (dir === 'up') {
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(-9.5, -19.5, 19, 3.2);
-    } else {
-      ctx.fillStyle = '#0284c7';
-      roundRectPath(ctx, -9.5, -19.5, 19, 5.4, 2.2);
-      ctx.fill();
-      ctx.fillStyle = '#bae6fd';
-      ctx.fillRect(-7.5, -18.3, 6.5, 2);
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 1.3;
-      roundRectPath(ctx, -9.5, -19.5, 19, 5.4, 2.2);
-      ctx.stroke();
-    }
-  } else if (hat === 'hat_crown') {
-    ctx.fillStyle = '#f5b82e';
-    ctx.beginPath();
-    ctx.moveTo(-8.5, -25);
-    ctx.lineTo(-8.5, -34.5);
-    ctx.lineTo(-3.2, -29.5);
-    ctx.lineTo(0, -35.5);
-    ctx.lineTo(3.2, -29.5);
-    ctx.lineTo(8.5, -34.5);
-    ctx.lineTo(8.5, -25);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(-6.5, -28.5, 13, 2);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(-1.6, -28.6, 3.2, 2.6);
-  }
+  drawStardewAvatar(ctx, x, y, avatar, now, scale);
 }
 
 interface DepthItem {
@@ -1722,12 +1245,12 @@ export class TownRenderer {
   ): void {
     const { x, y } = prop;
     const spriteMap: Partial<Record<StreetPropDef['kind'], { key: TownSpriteKey; w: number; h: number }>> = {
-      bench: { key: 'propBench', w: 66, h: 37 },
-      planter: { key: 'propPlanter', w: 42, h: 42 },
-      cafe: { key: 'propCafeTable', w: 78, h: 80 },
-      sign: { key: 'propSignpost', w: 42, h: 56 },
-      crates: { key: 'propCrates', w: 50, h: 44 },
-      cabinet: { key: 'propArcadeCab', w: 36, h: 60 },
+      bench: { key: 'propBench', w: 74, h: 42 },
+      planter: { key: 'propPlanter', w: 46, h: 46 },
+      cafe: { key: 'propCafeTable', w: 86, h: 88 },
+      sign: { key: 'propSignpost', w: 44, h: 58 },
+      crates: { key: 'propCrates', w: 52, h: 46 },
+      cabinet: { key: 'propArcadeCab', w: 40, h: 66 },
     };
 
     const mapped = spriteMap[prop.kind];
@@ -1923,7 +1446,7 @@ export class TownRenderer {
       ctx.font = 'bold 11.5px system-ui, sans-serif';
       const label = `${glyph} ${spot.label}`;
       const labelW = ctx.measureText(label).width + 18;
-      const lift = spot.kind === 'portal' ? 38 : (KIOSK_SPECS[spot.id]?.labelLift ?? 96);
+      const lift = spot.kind === 'portal' ? 86 : (KIOSK_SPECS[spot.id]?.labelLift ?? 96);
       const labelY = spot.y - lift;
 
       ctx.fillStyle = isNight ? 'rgba(26, 20, 32, 0.92)' : 'rgba(255, 250, 238, 0.96)';
@@ -2234,10 +1757,9 @@ export class TownRenderer {
 
     drawPixelAvatar(ctx, avatar.x, avatar.y, avatar, now, 1);
 
-    // 称号 + 昵称
+    // 称号 + 昵称（按 54–58px 新人物身高精准上移，不遮挡面部与帽子）
     ctx.textAlign = 'center';
-    let topY = avatar.y - 35;
-    if (avatar.hat) topY -= 7;
+    let topY = avatar.y - getAvatarOverlayTopOffset(avatar.hat);
 
     ctx.font = '600 11px system-ui, sans-serif';
     const nameW = ctx.measureText(avatar.nickname).width + 12;
