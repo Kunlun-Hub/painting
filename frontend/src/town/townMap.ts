@@ -327,8 +327,8 @@ export const TELEPORT_LANDMARKS: readonly TeleportLandmark[] = [
   { id: 'park', name: '动物园公园', x: 520, y: 1470, color: '#34d399' },
 ];
 
-/** 树木画法：圆冠阔叶 / 松树 / 樱花树，主画布与迷你地图共用坐标 */
-export type TreeVariant = 'round' | 'pine' | 'blossom';
+/** 树木画法：橡树 / 金黄枫树 / 樱花树 / 常青松树，主画布与迷你地图共用坐标 */
+export type TreeVariant = 'round' | 'maple' | 'pine' | 'blossom';
 
 export interface TreeDef {
   x: number;
@@ -340,22 +340,22 @@ export interface TreeDef {
 /** 静态装饰树木位置 */
 export const TREES: ReadonlyArray<TreeDef> = [
   { x: 160, y: 240, r: 26, variant: 'pine' },
-  { x: 260, y: 310, r: 22, variant: 'round' },
+  { x: 260, y: 310, r: 22, variant: 'maple' },
   { x: 960, y: 210, r: 24, variant: 'round' },
   { x: 1040, y: 290, r: 22, variant: 'blossom' },
   { x: 1550, y: 210, r: 24, variant: 'pine' },
-  { x: 1640, y: 290, r: 22, variant: 'round' },
+  { x: 1640, y: 290, r: 22, variant: 'maple' },
   { x: 2300, y: 220, r: 26, variant: 'round' },
   { x: 2420, y: 340, r: 24, variant: 'blossom' },
   { x: 180, y: 610, r: 22, variant: 'round' },
   { x: 2420, y: 610, r: 22, variant: 'pine' },
   { x: 180, y: 1180, r: 24, variant: 'pine' },
-  { x: 240, y: 1350, r: 26, variant: 'round' },
+  { x: 240, y: 1350, r: 26, variant: 'maple' },
   { x: 230, y: 1560, r: 28, variant: 'round' },
   { x: 840, y: 1360, r: 24, variant: 'blossom' },
   { x: 920, y: 1540, r: 26, variant: 'round' },
   { x: 1110, y: 1560, r: 24, variant: 'pine' },
-  { x: 1480, y: 1560, r: 24, variant: 'round' },
+  { x: 1480, y: 1560, r: 24, variant: 'maple' },
   { x: 2380, y: 1120, r: 22, variant: 'round' },
   { x: 2420, y: 1480, r: 26, variant: 'blossom' },
 ];
@@ -403,7 +403,7 @@ export const STREET_PROPS: ReadonlyArray<StreetPropDef> = [
   { id: 'bench-plaza-west', kind: 'bench', x: 1055, y: 990 },
   { id: 'bench-plaza-east', kind: 'bench', x: 1450, y: 780 },
   { id: 'bench-park-north', kind: 'bench', x: 610, y: 1120 },
-  { id: 'bench-park-south', kind: 'bench', x: 610, y: 1330 },
+  { id: 'bench-park-south', kind: 'bench', x: 742, y: 1335 },
   { id: 'planter-plaza-nw', kind: 'planter', x: 978, y: 740 },
   { id: 'planter-plaza-ne', kind: 'planter', x: 1618, y: 740 },
   { id: 'planter-plaza-sw', kind: 'planter', x: 978, y: 1095 },
@@ -425,8 +425,8 @@ export const STREETLIGHTS: ReadonlyArray<{ x: number; y: number }> = [
   { x: 1690, y: 822 },
   { x: 1940, y: 822 },
   { x: 2190, y: 822 },
-  { x: 1020, y: 740 },
-  { x: 1580, y: 740 },
+  { x: 986, y: 766 },
+  { x: 1614, y: 766 },
   { x: 1020, y: 1100 },
   { x: 1580, y: 1100 },
   { x: 1185, y: 540 },

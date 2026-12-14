@@ -233,7 +233,7 @@ function addCoinFloat(text: string, color = '#fbbf24'): void {
   const ts = performance.now();
   coinFloats.push({
     x: localPlayer.x,
-    y: localPlayer.y - 44,
+    y: localPlayer.y - 64,
     text,
     color,
     startedAt: ts,
@@ -609,10 +609,11 @@ function renderAvatarPreview(): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = false;
   drawPixelAvatar(
     ctx,
     canvas.width / 2,
-    canvas.height / 2 + 22,
+    canvas.height / 2 + 44,
     {
       dir: 'down',
       moving: false,
@@ -623,7 +624,7 @@ function renderAvatarPreview(): void {
       isGuest: false,
     },
     performance.now(),
-    2.2,
+    1.72,
   );
 }
 
