@@ -5,7 +5,7 @@
  * 服务端是权威状态（涂色面积、蜂窝块、道具、淘汰），这里只负责
  * 场地表现、输入上报和 HUD。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, HttpError, type HallGameStats } from '@/api/client';
 import { authState } from '@/state/auth';
@@ -277,16 +277,56 @@ function handleMessage(message: GameServerMessage): void {
       roster.value = message.players;
       phase.value = message.room.phase;
       startAt.value = message.startAt;
-      if (message.room.game === 'lts' && message.tiles.length > 0) {
+      timeLeft.value =
+        message.room.phase === 'playing' && message.endsAt
+          ? Math.max(0, message.endsAt - message.now)
+          : 0;
+
+      if (message.room.game === 'graffiti') {
+        scene?.resetPaint();
+        if (message.paint.length > 0) scene?.paint(message.paint);
+        scene?.setBoxes(message.boxes);
+      } else if (message.tiles.length > 0) {
         scene?.setTiles(message.tiles);
         topTileY.value = Math.max(...message.tiles.map((tile) => tile.y));
         if (message.room.phase === 'waiting') {
           scene?.teleport([0, topTileY.value + 0.2, 0], 0);
         }
       }
+
       if (message.room.phase === 'playing') {
-        scene?.setFrozen(false);
+        results.value = null;
+        alive.value = message.selfAlive;
+        if (!message.selfAlive && message.room.game === 'lts') {
+          const fallbackTop =
+            topTileY.value ||
+            LTS_BASE_Y + (Math.max(1, message.room.layers) - 1) * LTS_LAYER_GAP;
+          scene?.teleport([0, fallbackTop + 9, 12], 0);
+          scene?.setFrozen(true);
+        } else {
+          if (message.selfPos) {
+            const rawFeetY = message.selfPos.y - 1.05;
+            const feetY = message.room.game === 'graffiti' ? Math.max(0, rawFeetY) : rawFeetY;
+            const yawDeg = (message.selfPos.yaw * 180) / Math.PI;
+            scene?.teleport([message.selfPos.x, feetY, message.selfPos.z], yawDeg);
+          }
+          scene?.setFrozen(false);
+        }
+      } else if (message.room.phase === 'results') {
+        inventory.value = [];
+        results.value = message.results
+          ? {
+              game: message.results.game,
+              winnerId: message.results.winnerId,
+              items: message.results.items,
+              resetAt: message.resetAt || message.results.resetAt,
+            }
+          : null;
+        scene?.setFrozen(true);
+        if (document.pointerLockElement) document.exitPointerLock();
+        void refreshStats();
       } else {
+        results.value = null;
         scene?.setFrozen(true);
       }
       break;
@@ -321,7 +361,11 @@ function handleMessage(message: GameServerMessage): void {
       break;
     case 'itemUsed':
       if (message.by === selfId.value && message.target !== selfId.value) {
-        showNotice(`「${ITEM_NAMES[message.item]}」命中了 ${playerName(message.target)}`);
+        if (message.blocked) {
+          showNotice(`「${ITEM_NAMES[message.item]}」被 ${playerName(message.target)} 的盾牌挡下了`);
+        } else {
+          showNotice(`「${ITEM_NAMES[message.item]}」命中了 ${playerName(message.target)}`);
+        }
       }
       break;
     case 'results':
@@ -350,6 +394,7 @@ function handleMessage(message: GameServerMessage): void {
 
 function applyGameStart(message: Extract<GameServerMessage, { type: 'gameStart' }>): void {
   phase.value = 'playing';
+  roster.value = message.players;
   results.value = null;
   alive.value = true;
   inventory.value = [];
@@ -372,7 +417,7 @@ function applyGameStart(message: Extract<GameServerMessage, { type: 'gameStart' 
     scene?.resetPaint();
   }
   const spawn = message.spawns[String(selfId.value)];
-  if (spawn) scene?.teleport([spawn.x, spawn.y, spawn.z], spawn.yaw);
+  if (spawn) scene?.teleport([spawn.x, spawn.y, spawn.z], (spawn.yaw * 180) / Math.PI);
   scene?.setFrozen(false);
 }
 
@@ -491,7 +536,7 @@ function copyRoomLink(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (event.code !== 'KeyQ' || event.repeat) return;
-  if (!ready.value || phase.value !== 'playing') return;
+  if (!ready.value || phase.value !== 'playing' || game.value !== 'graffiti') return;
   if (!scene?.isLocked()) return;
   socket?.useItem();
 }
@@ -570,7 +615,9 @@ async function boot(): Promise<void> {
     unsubscribeLock = created.onLockChange((value) => {
       locked.value = value;
     });
-    placeWaiting(resolved.room);
+    if (resolved.room.phase === 'waiting' || resolved.room.phase === 'countdown') {
+      placeWaiting(resolved.room);
+    }
     ready.value = true;
     void refreshStats();
 
@@ -608,6 +655,12 @@ const socketLabel = computed(() => {
   if (socketStatus.value === 'connecting') return '连接中…';
   if (socketStatus.value === 'error') return '连接失败';
   return '重连中…';
+});
+
+watch(roomId, (next, prev) => {
+  if (next !== prev) {
+    void boot();
+  }
 });
 
 onMounted(() => {
@@ -704,7 +757,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <!-- 道具栏 -->
-    <div v-if="phase === 'playing' && !results" class="game-inventory">
+    <div v-if="phase === 'playing' && !results && game === 'graffiti'" class="game-inventory">
       <div class="game-effects" v-if="activeEffects.length > 0">
         <span v-for="effect in activeEffects" :key="effect.key" class="game-effect" :class="effect.key">
           {{ effect.label }} {{ effect.seconds }}s

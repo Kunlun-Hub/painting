@@ -408,7 +408,11 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   const placeholder = createPlaceholderTexture(device);
   lib.own(placeholder);
   const paintings: PaintingRig[] = blueprint.slots.map((slot, index) =>
-    createPaintingRig(app, lib, slot, index, { theme: blueprint.theme, placeholder }),
+    createPaintingRig(app, lib, slot, index, {
+      theme: blueprint.theme,
+      placeholder,
+      accentLights: profile.accentLights,
+    }),
   );
   report(0.78);
   await nextFrame();
@@ -417,6 +421,7 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   const applyQuality = (next: HallQuality): void => {
     quality = next;
     const settings = HALL_QUALITY_PROFILES[next];
+    for (const rig of paintings) rig.setAccentLights(settings.accentLights);
     app.root.forEach((entity) => {
       const light = (entity as pc.Entity).light;
       if (!light) return;
@@ -593,7 +598,11 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     blueprint,
     setArtworks(artworks: HallArtwork[]): void {
       const list = artworks.map((entry) => ({ ...entry }));
-      paintings.forEach((rig, index) => rig.setArtwork(list[index] ?? null));
+      const accentLights = HALL_QUALITY_PROFILES[quality].accentLights;
+      paintings.forEach((rig, index) => {
+        rig.setAccentLights(accentLights);
+        rig.setArtwork(list[index] ?? null);
+      });
       setFocus(null);
     },
     setRemotePlayers(players: RemotePlayerState[]): void {

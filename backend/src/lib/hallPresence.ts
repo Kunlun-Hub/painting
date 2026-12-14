@@ -67,6 +67,7 @@ function readMessage(raw: unknown): Record<string, unknown> | null {
 export class HallPresence {
   private readonly clients = new Map<string, Client>();
   private readonly halls = new Map<string, Set<string>>();
+  private readonly dirtyHalls = new Set<string>();
   private readonly broadcastTimer: NodeJS.Timeout;
   private readonly sweepTimer: NodeJS.Timeout;
 
@@ -105,6 +106,11 @@ export class HallPresence {
       if (client) {
         client.lastMessageAt = now();
         if (message.type === 'state') this.updateState(client, message);
+        else if (message.type === 'ping') this.send(socket, { type: 'pong', now: now() });
+        return;
+      }
+      if (message.type === 'ping') {
+        this.send(socket, { type: 'pong', now: now() });
         return;
       }
       if (!joined && message.type === 'hello') {
@@ -137,6 +143,7 @@ export class HallPresence {
     }
     this.clients.clear();
     this.halls.clear();
+    this.dirtyHalls.clear();
   }
 
   private join(
@@ -223,6 +230,7 @@ export class HallPresence {
     this.clients.set(id, client);
     hallSet.add(id);
     this.halls.set(hallId, hallSet);
+    this.dirtyHalls.add(hallId);
 
     const others = this.playersInHall(hallId, id);
     this.send(socket, {
@@ -243,7 +251,12 @@ export class HallPresence {
     const hallSet = this.halls.get(client.hallId);
     if (hallSet) {
       hallSet.delete(client.id);
-      if (hallSet.size === 0) this.halls.delete(client.hallId);
+      if (hallSet.size === 0) {
+        this.halls.delete(client.hallId);
+        this.dirtyHalls.delete(client.hallId);
+      } else {
+        this.dirtyHalls.add(client.hallId);
+      }
     }
     this.broadcast(client.hallId, { type: 'leave', id: client.id }, client.id);
   }
@@ -254,13 +267,31 @@ export class HallPresence {
     client.lastStateAt = at;
     const { player } = client;
 
-    player.x = finite(message.x, -MAX_COORD, MAX_COORD);
-    player.y = finite(message.y, -5, 30);
-    player.z = finite(message.z, -MAX_COORD, MAX_COORD);
+    const nextX = finite(message.x, -MAX_COORD, MAX_COORD);
+    const nextY = finite(message.y, -5, 30);
+    const nextZ = finite(message.z, -MAX_COORD, MAX_COORD);
     const yaw = finite(message.yaw, -Math.PI * 4, Math.PI * 4);
-    player.yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
-    player.moving = message.moving === true;
-    player.airborne = message.airborne === true;
+    const nextYaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+    const nextMoving = message.moving === true;
+    const nextAirborne = message.airborne === true;
+
+    const changed =
+      Math.abs(nextX - player.x) > 1e-4 ||
+      Math.abs(nextY - player.y) > 1e-4 ||
+      Math.abs(nextZ - player.z) > 1e-4 ||
+      Math.abs(nextYaw - player.yaw) > 1e-4 ||
+      nextMoving !== player.moving ||
+      nextAirborne !== player.airborne;
+
+    if (!changed) return;
+
+    player.x = nextX;
+    player.y = nextY;
+    player.z = nextZ;
+    player.yaw = nextYaw;
+    player.moving = nextMoving;
+    player.airborne = nextAirborne;
+    this.dirtyHalls.add(client.hallId);
   }
 
   private playersInHall(hallId: string, excludeId?: string): PresencePlayer[] {
@@ -276,17 +307,21 @@ export class HallPresence {
   }
 
   private broadcastStates(): void {
-    for (const [hallId, ids] of this.halls) {
+    if (this.dirtyHalls.size === 0) return;
+    for (const hallId of this.dirtyHalls) {
+      const ids = this.halls.get(hallId);
+      if (!ids || ids.size <= 1) continue;
+      // 每个展厅每 tick 只序列化一次全员快照并复用发送（前端已按 selfId 过滤自身）
+      const payload = JSON.stringify({
+        type: 'states',
+        players: this.playersInHall(hallId),
+      });
       for (const id of ids) {
         const client = this.clients.get(id);
-        if (!client) continue;
-        // 每个客户端只收到其他访客，名单里不含自己
-        this.send(client.socket, {
-          type: 'states',
-          players: this.playersInHall(hallId, id),
-        });
+        if (client) this.sendRaw(client.socket, payload);
       }
     }
+    this.dirtyHalls.clear();
   }
 
   private sweepIdle(): void {

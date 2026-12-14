@@ -18,6 +18,14 @@ export interface TextureData {
   height?: Float32Array;
 }
 
+export interface CachedTexturePixels {
+  size: number;
+  /** RGBA，sRGB 编码 */
+  color: Uint8ClampedArray;
+  /** RGBA 法线贴图（无高度场时为 null） */
+  normal: Uint8ClampedArray | null;
+}
+
 type Rgb = [number, number, number];
 
 export function hexToRgb(hex: string): Rgb {
@@ -414,3 +422,22 @@ export const TEXTURE_RECIPES: Record<string, () => TextureData> = {
 };
 
 export type TextureKey = keyof typeof TEXTURE_RECIPES;
+
+const NORMAL_STRENGTH = 6;
+/** 模块级原始像素缓存：同一配方只算一次颜色与法线，各 WebGL 上下文分别上传为独立 GPU 贴图 */
+const texturePixelCache = new Map<string, CachedTexturePixels>();
+
+export function getProceduralTexturePixels(key: string): CachedTexturePixels | null {
+  const cached = texturePixelCache.get(key);
+  if (cached) return cached;
+  const recipe = TEXTURE_RECIPES[key];
+  if (!recipe) return null;
+  const data = recipe();
+  const entry: CachedTexturePixels = {
+    size: data.size,
+    color: data.color,
+    normal: data.height ? heightToNormal(data.height, data.size, NORMAL_STRENGTH) : null,
+  };
+  texturePixelCache.set(key, entry);
+  return entry;
+}

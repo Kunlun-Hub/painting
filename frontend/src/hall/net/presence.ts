@@ -13,7 +13,6 @@ export interface PresenceLocalState {
   yaw: number;
   moving: boolean;
   airborne: boolean;
-  hidden?: boolean;
 }
 
 export interface HallPresenceOptions {
@@ -33,6 +32,9 @@ export interface HallPresenceClient {
 
 const SEND_INTERVAL = 100;
 const MAX_RETRY_DELAY = 15_000;
+const PING_INTERVAL = 8_000;
+const INBOUND_TIMEOUT = 20_000;
+const WATCHDOG_INTERVAL = 4_000;
 
 function socketUrl(): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -43,9 +45,13 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
   let socket: WebSocket | null = null;
   let stopped = false;
   let fatal = false;
+  let joined = false;
   let retry = 0;
   let retryTimer = 0;
   let sendTimer = 0;
+  let heartbeatTimer = 0;
+  let lastInboundAt = 0;
+  let lastPingAt = 0;
   let lastError = '';
   let selfId = '';
   const roster = new Map<string, RemotePlayerState>();
@@ -67,8 +73,38 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
     }
   };
 
+  const stopHeartbeat = (): void => {
+    if (heartbeatTimer) {
+      window.clearInterval(heartbeatTimer);
+      heartbeatTimer = 0;
+    }
+  };
+
+  const startHeartbeat = (ws: WebSocket): void => {
+    stopHeartbeat();
+    const nowTs = Date.now();
+    lastInboundAt = nowTs;
+    lastPingAt = nowTs;
+    heartbeatTimer = window.setInterval(() => {
+      if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      if (now - lastInboundAt > INBOUND_TIMEOUT) {
+        try {
+          ws.close(4000, 'heartbeat timeout');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (now - lastPingAt >= PING_INTERVAL) {
+        lastPingAt = now;
+        send({ type: 'ping' });
+      }
+    }, WATCHDOG_INTERVAL);
+  };
+
   const sendState = (): void => {
-    if (socket?.readyState !== WebSocket.OPEN) return;
+    if (!joined || socket?.readyState !== WebSocket.OPEN) return;
     const state = options.getState();
     send({
       type: 'state',
@@ -78,18 +114,44 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
       yaw: state.yaw,
       moving: state.moving,
       airborne: state.airborne,
-      hidden: state.hidden === true,
     });
   };
 
   const scheduleReconnect = (): void => {
     if (stopped || fatal) return;
+    if (retryTimer) {
+      window.clearTimeout(retryTimer);
+      retryTimer = 0;
+    }
     const delay = Math.min(MAX_RETRY_DELAY, 1000 * 2 ** retry);
     retry += 1;
     retryTimer = window.setTimeout(() => {
       retryTimer = 0;
       connect();
     }, delay);
+  };
+
+  const tryImmediateReconnect = (): void => {
+    if (stopped || fatal) return;
+    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    if (retryTimer) {
+      window.clearTimeout(retryTimer);
+      retryTimer = 0;
+    }
+    retry = 0;
+    connect();
+  };
+
+  const onOnline = (): void => {
+    tryImmediateReconnect();
+  };
+
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'visible') {
+      tryImmediateReconnect();
+    }
   };
 
   const handleMessage = (raw: unknown): void => {
@@ -105,6 +167,8 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
 
     switch (message.type) {
       case 'joined': {
+        retry = 0;
+        joined = true;
         roster.clear();
         selfId = typeof message.selfId === 'string' ? message.selfId : '';
         const players = Array.isArray(message.players) ? message.players : [];
@@ -116,8 +180,11 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
         }
         setStatus('online');
         emitPlayers();
+        sendState();
         break;
       }
+      case 'pong':
+        break;
       case 'join': {
         const entry = message.player as RemotePlayerState | undefined;
         if (entry && typeof entry.id === 'string' && entry.id !== selfId) {
@@ -158,6 +225,8 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
 
   const connect = (): void => {
     if (stopped) return;
+    joined = false;
+    stopHeartbeat();
     setStatus('connecting');
     let ws: WebSocket;
     try {
@@ -171,19 +240,21 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
 
     ws.onopen = () => {
       if (socket !== ws) return;
-      retry = 0;
+      startHeartbeat(ws);
       send({ type: 'hello', hall: options.hall, invite: options.invite, owner: options.owner });
-      sendState();
     };
 
     ws.onmessage = (event) => {
       if (socket !== ws) return;
+      lastInboundAt = Date.now();
       handleMessage(event.data);
     };
 
     ws.onclose = () => {
       if (socket !== ws) return;
       socket = null;
+      joined = false;
+      stopHeartbeat();
       if (stopped) return;
       if (fatal) {
         setStatus('error', lastError || undefined);
@@ -204,9 +275,12 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
     if (socket || sendTimer) return;
     stopped = false;
     fatal = false;
+    joined = false;
     lastError = '';
     retry = 0;
     setStatus('connecting');
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     connect();
     sendTimer = window.setInterval(sendState, SEND_INTERVAL);
   };
@@ -214,6 +288,10 @@ export function createHallPresence(options: HallPresenceOptions): HallPresenceCl
   const stop = (): void => {
     stopped = true;
     fatal = false;
+    joined = false;
+    window.removeEventListener('online', onOnline);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    stopHeartbeat();
     if (sendTimer) {
       window.clearInterval(sendTimer);
       sendTimer = 0;

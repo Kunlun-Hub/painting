@@ -120,6 +120,7 @@ export interface PaintingRig {
   /** 画作实际尺寸（米） */
   size: { width: number; height: number };
   setArtwork(artwork: HallArtwork | null): void;
+  setAccentLights(enabled: boolean): void;
   setFocused(focused: boolean): void;
   destroy(): void;
 }
@@ -127,6 +128,7 @@ export interface PaintingRig {
 interface PaintingOptions {
   theme: ThemeKey;
   placeholder: pc.Texture;
+  accentLights?: boolean;
 }
 
 export function createPaintingRig(
@@ -177,6 +179,7 @@ export function createPaintingRig(
   let plaqueEntity: pc.Entity | null = null;
   let plaqueBacking: pc.Entity | null = null;
   let spotlight: pc.Entity | null = null;
+  let accentLights = options.accentLights ?? true;
   let focused = false;
 
   const destroyPart = (entity: pc.Entity | null): void => {
@@ -240,10 +243,16 @@ export function createPaintingRig(
       innerConeAngle: 28,
       outerConeAngle: 44,
       castShadows: false,
+      enabled: accentLights,
     });
     root.addChild(spotlight);
     spotlight.setLocalPosition(0, size.height / 2 + 1.25, 1.95);
     spotlight.lookAt(root.getPosition());
+  };
+
+  const setAccentLights = (enabled: boolean): void => {
+    accentLights = enabled;
+    if (spotlight?.light) spotlight.light.enabled = enabled;
   };
 
   const setPlaque = (entry: HallArtwork): void => {
@@ -322,6 +331,7 @@ export function createPaintingRig(
       return size;
     },
     setArtwork,
+    setAccentLights,
     setFocused,
     destroy(): void {
       disposed = true;

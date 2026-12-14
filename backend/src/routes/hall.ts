@@ -4,7 +4,8 @@ import { getDb } from '../db.js';
 import { ApiError, Errors } from '../lib/errors.js';
 import { assertCsrf } from '../lib/csrf.js';
 import { requireActive } from '../lib/session.js';
-import { now } from '../lib/time.js';
+import { minutes, now } from '../lib/time.js';
+import { consume } from '../lib/rateLimit.js';
 import { createHallInvite, resolveHallInvite } from '../lib/hallInvites.js';
 import { HALL_GAMES, hallLeaderboard, readHallStats, type HallGame } from '../lib/hallStats.js';
 import { HallPresence } from '../lib/hallPresence.js';
@@ -68,6 +69,9 @@ function mapGameError(error: unknown): never {
   if (message === 'ROOM_NOT_FOUND') throw Errors.notFound('房间不存在或已解散');
   if (message === 'ROOM_PLAYING') throw Errors.conflict('这一局已经开始了', 'ROOM_PLAYING');
   if (message === 'ROOM_FULL') throw Errors.conflict('房间里人满了', 'ROOM_FULL');
+  if (message === 'USER_ROOM_LIMIT') {
+    throw Errors.conflict('你已经有一个进行中的房间，请先离开后再创建', 'USER_ROOM_LIMIT');
+  }
   if (message === 'ROOM_LIMIT') throw Errors.tooMany('当前房间太多了，稍后再试');
   throw error;
 }
@@ -173,6 +177,9 @@ export async function registerHallRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/hall/game/rooms', async (request, reply) => {
     assertCsrf(request);
     const user = requireActive(request);
+    if (!consume(`hall:game:create:user:${user.id}`, 10, minutes(10))) {
+      throw Errors.tooMany('创建房间过于频繁，请稍后再试');
+    }
     const body = (request.body ?? {}) as Record<string, unknown>;
     const game = parseGame(body.game);
     const maxPlayers = clampInt(body.max_players, 2, 8, 8);
