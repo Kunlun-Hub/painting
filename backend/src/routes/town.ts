@@ -33,6 +33,7 @@ import {
   parseFishingGrade,
   rollFishingCatch,
   TOWN_FISHING_CATALOG,
+  TOWN_FISHING_CATALOG_MAP,
   TOWN_FISHING_COOLDOWN_SEC,
   TOWN_FISHING_DAILY_LIMIT,
   TOWN_MARKET_MAX_ACTIVE_LISTINGS,
@@ -41,7 +42,7 @@ import {
   type FishingCategory,
   type FishingRarity,
 } from '../lib/townFishingCatalog.js';
-import { TownPresence } from '../lib/townPresence.js';
+import { TownPresence, type TownCosmeticSnapshot } from '../lib/townPresence.js';
 import {
   beijingTimePeriod,
   isTownWeatherKind,
@@ -107,6 +108,9 @@ interface WalletRow {
   equipped_title: string | null;
   equipped_aura: string | null;
   equipped_outfit: string | null;
+  equipped_fishing_apparel: string | null;
+  equipped_vehicle: string | null;
+  riding_vehicle: number;
   avatar_color: string;
   updated_at: number;
 }
@@ -469,6 +473,52 @@ function ensureWallet(db: Db, userId: number, ts = now()): WalletRow {
   return db.prepare('SELECT * FROM town_wallets WHERE user_id = ?').get(userId) as WalletRow;
 }
 
+function walletToCosmeticSnapshot(wallet: WalletRow): Required<TownCosmeticSnapshot> {
+  return {
+    avatarColor: wallet.avatar_color,
+    hat: wallet.equipped_hat ?? null,
+    title: wallet.equipped_title ?? null,
+    aura: wallet.equipped_aura ?? null,
+    outfit: wallet.equipped_outfit ?? null,
+    fishingApparel: wallet.equipped_fishing_apparel ?? null,
+    vehicle: wallet.riding_vehicle && wallet.equipped_vehicle ? wallet.equipped_vehicle : null,
+  };
+}
+
+/**
+ * 防白嫖原子校验：在回收或上架集市同一事务内检查用户是否仍持有同款 owned 钓获服饰；
+ * 若已无任何可穿戴副本则自动清空 equipped_fishing_apparel，并返回最新外观快照供 WS 实时同步脱下。
+ */
+function reconcileEquippedFishingApparel(
+  db: Db,
+  userId: number,
+  ts: number,
+): Required<TownCosmeticSnapshot> | null {
+  const wallet = db
+    .prepare('SELECT * FROM town_wallets WHERE user_id = ?')
+    .get(userId) as WalletRow | undefined;
+  if (!wallet?.equipped_fishing_apparel) return null;
+
+  const stillOwned = db
+    .prepare(
+      `SELECT 1 AS x
+         FROM town_inventory_items
+        WHERE user_id = ? AND item_key = ? AND status = 'owned'
+        LIMIT 1`,
+    )
+    .get(userId, wallet.equipped_fishing_apparel);
+
+  if (stillOwned) return null;
+
+  db.prepare(
+    `UPDATE town_wallets
+        SET equipped_fishing_apparel = NULL, updated_at = ?
+      WHERE user_id = ?`,
+  ).run(ts, userId);
+
+  return walletToCosmeticSnapshot({ ...wallet, equipped_fishing_apparel: null });
+}
+
 function serializeOrder(order: OrderRow) {
   const hasImage = Boolean(order.image_path) || order.content_type === 'artwork';
   return {
@@ -823,6 +873,9 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
         equipped_title: wallet.equipped_title,
         equipped_aura: wallet.equipped_aura,
         equipped_outfit: wallet.equipped_outfit,
+        equipped_fishing_apparel: wallet.equipped_fishing_apparel ?? null,
+        equipped_vehicle: wallet.equipped_vehicle ?? null,
+        riding_vehicle: Boolean(wallet.riding_vehicle && wallet.equipped_vehicle),
         avatar_color: wallet.avatar_color,
       },
       checkedInToday,
@@ -999,7 +1052,7 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, ...result });
   });
 
-  // ---------- 已登录接口：穿戴装扮与角色配色 ----------
+  // ---------- 已登录接口：穿戴装扮、钓获限定服饰、载具与角色配色 ----------
   app.post('/api/town/avatar/equip', async (request, reply) => {
     assertCsrf(request);
     const user = requireActive(request);
@@ -1011,7 +1064,7 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
       const wallet = ensureWallet(db, user.id, ts);
 
       const resolveSlot = (
-        field: 'hat' | 'title' | 'aura' | 'outfit',
+        field: 'hat' | 'title' | 'aura' | 'outfit' | 'vehicle',
         currentVal: string | null,
       ): string | null => {
         if (!(field in body)) return currentVal;
@@ -1028,7 +1081,7 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
           .prepare('SELECT 1 AS x FROM town_user_cosmetics WHERE user_id = ? AND item_key = ?')
           .get(user.id, raw);
         if (!owned) {
-          throw Errors.forbidden('尚未购买该装扮');
+          throw Errors.forbidden(field === 'vehicle' ? '尚未购买该载具' : '尚未购买该装扮');
         }
         return raw;
       };
@@ -1037,6 +1090,53 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
       const nextTitle = resolveSlot('title', wallet.equipped_title);
       const nextAura = resolveSlot('aura', wallet.equipped_aura);
       const nextOutfit = resolveSlot('outfit', wallet.equipped_outfit);
+      const nextVehicle = resolveSlot('vehicle', wallet.equipped_vehicle ?? null);
+
+      let nextRiding = Boolean(wallet.riding_vehicle && nextVehicle);
+      if ('vehicle' in body) {
+        if (!nextVehicle) {
+          nextRiding = false;
+        } else if (!('riding' in body)) {
+          // 刚装备载具时默认直接骑乘上路
+          nextRiding = true;
+        }
+      }
+      if ('riding' in body && body.riding !== undefined) {
+        if (typeof body.riding !== 'boolean') {
+          throw Errors.badRequest('riding 参数必须为布尔值', 'INVALID_RIDING');
+        }
+        if (body.riding && !nextVehicle) {
+          throw Errors.badRequest('请先购买并装备一辆街区载具', 'NO_VEHICLE_EQUIPPED');
+        }
+        nextRiding = body.riding && Boolean(nextVehicle);
+      }
+
+      let nextFishingApparel = wallet.equipped_fishing_apparel ?? null;
+      if ('fishing_apparel' in body) {
+        const raw = body.fishing_apparel;
+        if (raw === null || raw === '') {
+          nextFishingApparel = null;
+        } else if (typeof raw !== 'string') {
+          throw Errors.badRequest('钓获服饰参数无效', 'INVALID_FISHING_APPAREL');
+        } else {
+          const def = TOWN_FISHING_CATALOG_MAP.get(raw);
+          if (!def || def.category !== 'apparel') {
+            throw Errors.badRequest('该物品不是可穿戴的钓获限定服饰', 'INVALID_FISHING_APPAREL');
+          }
+          const ownedInBag = db
+            .prepare(
+              `SELECT 1 AS x
+                 FROM town_inventory_items
+                WHERE user_id = ? AND item_key = ? AND status = 'owned'
+                LIMIT 1`,
+            )
+            .get(user.id, raw);
+          if (!ownedInBag) {
+            throw Errors.forbidden('背包中未持有该钓获限定服饰');
+          }
+          nextFishingApparel = raw;
+        }
+      }
 
       let nextColor = wallet.avatar_color;
       if ('avatar_color' in body && body.avatar_color !== undefined) {
@@ -1049,21 +1149,113 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
       db.prepare(
         `UPDATE town_wallets
             SET equipped_hat = ?, equipped_title = ?, equipped_aura = ?, equipped_outfit = ?,
+                equipped_fishing_apparel = ?, equipped_vehicle = ?, riding_vehicle = ?,
                 avatar_color = ?, updated_at = ?
           WHERE user_id = ?`,
-      ).run(nextHat, nextTitle, nextAura, nextOutfit, nextColor, ts, user.id);
+      ).run(
+        nextHat,
+        nextTitle,
+        nextAura,
+        nextOutfit,
+        nextFishingApparel,
+        nextVehicle,
+        nextRiding ? 1 : 0,
+        nextColor,
+        ts,
+        user.id,
+      );
 
       return {
-        avatarColor: nextColor,
-        hat: nextHat,
-        title: nextTitle,
-        aura: nextAura,
-        outfit: nextOutfit,
+        snapshot: {
+          avatarColor: nextColor,
+          hat: nextHat,
+          title: nextTitle,
+          aura: nextAura,
+          outfit: nextOutfit,
+          fishingApparel: nextFishingApparel,
+          vehicle: nextRiding ? nextVehicle : null,
+        },
+        equippedVehicle: nextVehicle,
+        ridingVehicle: nextRiding,
       };
     })();
 
-    presence.syncUserCosmetics(user.id, updated);
-    return reply.send({ ok: true, equipped: updated });
+    presence.syncUserCosmetics(user.id, updated.snapshot);
+    return reply.send({
+      ok: true,
+      equipped: {
+        ...updated.snapshot,
+        equippedVehicle: updated.equippedVehicle,
+        ridingVehicle: updated.ridingVehicle,
+      },
+    });
+  });
+
+  // ---------- 已登录接口：快捷切换上车/下车 ----------
+  app.post('/api/town/vehicle/toggle', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const db = getDb();
+
+    const updated = db.transaction(() => {
+      const ts = now();
+      const wallet = ensureWallet(db, user.id, ts);
+      let vehicleKey = wallet.equipped_vehicle ?? null;
+
+      // 若尚未设置默认载具但已购买过载具，自动挑选移速最快的一辆
+      if (!vehicleKey) {
+        const ownedRows = db
+          .prepare('SELECT item_key FROM town_user_cosmetics WHERE user_id = ?')
+          .all(user.id) as Array<{ item_key: string }>;
+        let bestSpeed = 0;
+        for (const row of ownedRows) {
+          const def = TOWN_COSMETIC_MAP.get(row.item_key);
+          if (def?.category === 'vehicle' && (def.speedMultiplier ?? 1) > bestSpeed) {
+            bestSpeed = def.speedMultiplier ?? 1;
+            vehicleKey = def.key;
+          }
+        }
+      }
+
+      const wantRiding =
+        typeof body.riding === 'boolean' ? body.riding : !(wallet.riding_vehicle && vehicleKey);
+
+      if (wantRiding && !vehicleKey) {
+        throw Errors.badRequest('还没有街区载具，去潮品店挑选一辆吧', 'NO_VEHICLE_OWNED');
+      }
+
+      const nextRiding = wantRiding && Boolean(vehicleKey);
+      db.prepare(
+        `UPDATE town_wallets
+            SET equipped_vehicle = ?, riding_vehicle = ?, updated_at = ?
+          WHERE user_id = ?`,
+      ).run(vehicleKey, nextRiding ? 1 : 0, ts, user.id);
+
+      const snapshot = walletToCosmeticSnapshot({
+        ...wallet,
+        equipped_vehicle: vehicleKey,
+        riding_vehicle: nextRiding ? 1 : 0,
+      });
+
+      return {
+        snapshot,
+        equippedVehicle: vehicleKey,
+        ridingVehicle: nextRiding,
+      };
+    })();
+
+    presence.syncUserCosmetics(user.id, updated.snapshot);
+    return reply.send({
+      ok: true,
+      vehicle: updated.equippedVehicle,
+      riding: updated.ridingVehicle,
+      equipped: {
+        ...updated.snapshot,
+        equippedVehicle: updated.equippedVehicle,
+        ridingVehicle: updated.ridingVehicle,
+      },
+    });
   });
 
   // ---------- 已登录接口：用户自助申请/认领广告位 ----------
@@ -1366,9 +1558,20 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
         );
 
       db.prepare(
-        `INSERT INTO town_fishing_logs (user_id, item_key, category, rarity, size_cm, day_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(user.id, roll.def.key, roll.def.category, roll.def.rarity, roll.sizeCm, today, ts);
+        `INSERT INTO town_fishing_logs
+           (user_id, item_key, category, rarity, size_cm, day_key, caught_weather, caught_period, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        user.id,
+        roll.def.key,
+        roll.def.category,
+        roll.def.rarity,
+        roll.sizeCm,
+        today,
+        weather.kind,
+        period,
+        ts,
+      );
 
       const item = db
         .prepare('SELECT * FROM town_inventory_items WHERE id = ?')
@@ -1391,6 +1594,234 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
     })();
 
     return reply.send({ ok: true, ...result });
+  });
+
+  // ---------- 公开接口：全站鱼王排行榜（单尾鱼王 Top 15 + 12 鱼种纪录 + 钓鱼达人 Top 10） ----------
+  app.get('/api/town/fishing/leaderboard', async (request, reply) => {
+    const db = getDb();
+    const viewer = currentUser(request);
+    const activeViewer = viewer && viewer.status === 'active' ? viewer : null;
+
+    const topCatchRows = db
+      .prepare(
+        `SELECT l.id, l.user_id, u.nickname, l.item_key, l.rarity, l.size_cm,
+                l.caught_weather, l.caught_period, l.created_at
+           FROM town_fishing_logs l
+           JOIN users u ON u.id = l.user_id
+          WHERE l.category = 'fish'
+            AND l.size_cm IS NOT NULL
+          ORDER BY l.size_cm DESC, l.created_at ASC, l.id ASC
+          LIMIT 15`,
+      )
+      .all() as Array<{
+      id: number;
+      user_id: number;
+      nickname: string;
+      item_key: string;
+      rarity: FishingRarity;
+      size_cm: number;
+      caught_weather: string | null;
+      caught_period: string | null;
+      created_at: number;
+    }>;
+
+    const topCatches = topCatchRows.map((row, idx) => {
+      const def = TOWN_FISHING_CATALOG_MAP.get(row.item_key);
+      return {
+        rank: idx + 1,
+        userId: row.user_id,
+        nickname: row.nickname,
+        itemKey: row.item_key,
+        name: def?.name ?? row.item_key,
+        icon: def?.icon ?? '🐟',
+        rarity: def?.rarity ?? row.rarity,
+        sizeCm: row.size_cm,
+        caughtWeather: row.caught_weather ?? null,
+        caughtPeriod: row.caught_period ?? null,
+        caughtAt: row.created_at,
+      };
+    });
+
+    // 12 种鱼类各自全站最大纪录保持者
+    const bestSpeciesStmt = db.prepare(
+      `SELECT l.user_id, u.nickname, l.size_cm, l.created_at
+         FROM town_fishing_logs l
+         JOIN users u ON u.id = l.user_id
+        WHERE l.item_key = ?
+          AND l.size_cm IS NOT NULL
+        ORDER BY l.size_cm DESC, l.created_at ASC, l.id ASC
+        LIMIT 1`,
+    );
+
+    const speciesRecords = TOWN_FISHING_CATALOG.filter((def) => def.category === 'fish').map(
+      (def) => {
+        const rec = bestSpeciesStmt.get(def.key) as
+          | { user_id: number; nickname: string; size_cm: number; created_at: number }
+          | undefined;
+        return {
+          itemKey: def.key,
+          name: def.name,
+          icon: def.icon,
+          rarity: def.rarity,
+          minCm: def.minCm ?? null,
+          maxCm: def.maxCm ?? null,
+          recordSizeCm: rec?.size_cm ?? null,
+          holderUserId: rec?.user_id ?? null,
+          holderNickname: rec?.nickname ?? null,
+          caughtAt: rec?.created_at ?? null,
+        };
+      },
+    );
+
+    // 钓鱼达人 / 图鉴收集榜 Top 10
+    const collectorRows = db
+      .prepare(
+        `SELECT l.user_id,
+                u.nickname,
+                COUNT(DISTINCT l.item_key) AS unlocked_count,
+                COUNT(*) AS total_catches,
+                MAX(CASE WHEN l.category = 'fish' THEN l.size_cm ELSE NULL END) AS best_fish_cm,
+                MIN(l.created_at) AS first_caught_at
+           FROM town_fishing_logs l
+           JOIN users u ON u.id = l.user_id
+          GROUP BY l.user_id
+          ORDER BY unlocked_count DESC, total_catches DESC, first_caught_at ASC
+          LIMIT 10`,
+      )
+      .all() as Array<{
+      user_id: number;
+      nickname: string;
+      unlocked_count: number;
+      total_catches: number;
+      best_fish_cm: number | null;
+      first_caught_at: number;
+    }>;
+
+    const collectors = collectorRows.map((row, idx) => ({
+      rank: idx + 1,
+      userId: row.user_id,
+      nickname: row.nickname,
+      unlockedCount: row.unlocked_count,
+      totalCatalog: TOWN_FISHING_CATALOG.length,
+      totalCatches: row.total_catches,
+      bestFishCm: row.best_fish_cm ?? null,
+    }));
+
+    let myStats: {
+      bestFishCm: number | null;
+      bestFishName: string | null;
+      bestFishIcon: string | null;
+      unlockedCount: number;
+      totalCatalog: number;
+      totalCatches: number;
+      topCatchRank: number | null;
+    } | null = null;
+
+    if (activeViewer) {
+      const agg = db
+        .prepare(
+          `SELECT COUNT(DISTINCT item_key) AS unlocked_count,
+                  COUNT(*) AS total_catches
+             FROM town_fishing_logs
+            WHERE user_id = ?`,
+        )
+        .get(activeViewer.id) as { unlocked_count: number; total_catches: number };
+
+      const myBest = db
+        .prepare(
+          `SELECT id, item_key, size_cm, created_at
+             FROM town_fishing_logs
+            WHERE user_id = ? AND category = 'fish' AND size_cm IS NOT NULL
+            ORDER BY size_cm DESC, created_at ASC, id ASC
+            LIMIT 1`,
+        )
+        .get(activeViewer.id) as
+        | { id: number; item_key: string; size_cm: number; created_at: number }
+        | undefined;
+
+      let topCatchRank: number | null = null;
+      if (myBest) {
+        const better = db
+          .prepare(
+            `SELECT COUNT(*) AS c
+               FROM town_fishing_logs
+              WHERE category = 'fish'
+                AND size_cm IS NOT NULL
+                AND (size_cm > ? OR (size_cm = ? AND (created_at < ? OR (created_at = ? AND id < ?))))`,
+          )
+          .get(myBest.size_cm, myBest.size_cm, myBest.created_at, myBest.created_at, myBest.id) as {
+          c: number;
+        };
+        topCatchRank = better.c + 1;
+      }
+
+      const bestDef = myBest ? TOWN_FISHING_CATALOG_MAP.get(myBest.item_key) : undefined;
+      myStats = {
+        bestFishCm: myBest?.size_cm ?? null,
+        bestFishName: bestDef?.name ?? null,
+        bestFishIcon: bestDef?.icon ?? null,
+        unlockedCount: agg.unlocked_count,
+        totalCatalog: TOWN_FISHING_CATALOG.length,
+        totalCatches: agg.total_catches,
+        topCatchRank,
+      };
+    }
+
+    return reply.send({
+      ok: true,
+      topCatches,
+      speciesRecords,
+      collectors,
+      myStats,
+    });
+  });
+
+  // ---------- 已登录接口：穿戴/卸下背包中的钓获限定服饰 ----------
+  app.post('/api/town/inventory/:id/equip', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const id = parsePositiveInt((request.params as Record<string, unknown>).id, '物品ID');
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const wantEquip = body.equip !== false;
+    const db = getDb();
+
+    const updated = db.transaction(() => {
+      const ts = now();
+      const wallet = ensureWallet(db, user.id, ts);
+      const item = db
+        .prepare('SELECT * FROM town_inventory_items WHERE id = ? AND user_id = ?')
+        .get(id, user.id) as InventoryItemRow | undefined;
+
+      if (!item) throw Errors.notFound('背包物品不存在');
+      if (item.category !== 'apparel') {
+        throw Errors.badRequest('只有钓获的限定服饰鞋帽可以穿戴上身', 'NOT_WEARABLE');
+      }
+      if (wantEquip && item.status !== 'owned') {
+        throw Errors.conflict('该服饰已上架集市或已回收，无法穿戴', 'ITEM_NOT_AVAILABLE');
+      }
+
+      const nextApparel = wantEquip ? item.item_key : null;
+      db.prepare(
+        `UPDATE town_wallets
+            SET equipped_fishing_apparel = ?, updated_at = ?
+          WHERE user_id = ?`,
+      ).run(nextApparel, ts, user.id);
+
+      const snapshot = walletToCosmeticSnapshot({
+        ...wallet,
+        equipped_fishing_apparel: nextApparel,
+      });
+
+      return {
+        itemId: item.id,
+        itemKey: item.item_key,
+        itemName: item.name,
+        equipped: snapshot,
+      };
+    })();
+
+    presence.syncUserCosmetics(user.id, updated.equipped);
+    return reply.send({ ok: true, ...updated });
   });
 
   // ---------- 已登录接口：街区背包、图鉴与今日钓鱼状态 ----------
@@ -1513,16 +1944,31 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
          VALUES (?, ?, ?, 'recycle_item', ?, ?)`,
       ).run(user.id, item.recycle_price, nextCoins, String(item.id), ts);
 
+      const unequippedSnapshot = reconcileEquippedFishingApparel(db, user.id, ts);
+
       return {
         itemId: item.id,
         itemName: item.name,
         earned: item.recycle_price,
         coins: nextCoins,
         total_earned: nextTotal,
+        unequippedSnapshot,
       };
     })();
 
-    return reply.send({ ok: true, ...result });
+    if (result.unequippedSnapshot) {
+      presence.syncUserCosmetics(user.id, result.unequippedSnapshot);
+    }
+
+    return reply.send({
+      ok: true,
+      itemId: result.itemId,
+      itemName: result.itemName,
+      earned: result.earned,
+      coins: result.coins,
+      total_earned: result.total_earned,
+      unequippedFishingApparel: Boolean(result.unequippedSnapshot),
+    });
   });
 
   // ---------- 已登录接口：批量回收背包物品（按 ids 或 rarity） ----------
@@ -1615,16 +2061,31 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
          VALUES (?, ?, ?, 'recycle_item', ?, ?)`,
       ).run(user.id, earned, nextCoins, refTag, ts);
 
+      const unequippedSnapshot = reconcileEquippedFishingApparel(db, user.id, ts);
+
       return {
         recycledCount: targets.length,
         recycledIds: targetIds,
         earned,
         coins: nextCoins,
         total_earned: nextTotal,
+        unequippedSnapshot,
       };
     })();
 
-    return reply.send({ ok: true, ...result });
+    if (result.unequippedSnapshot) {
+      presence.syncUserCosmetics(user.id, result.unequippedSnapshot);
+    }
+
+    return reply.send({
+      ok: true,
+      recycledCount: result.recycledCount,
+      recycledIds: result.recycledIds,
+      earned: result.earned,
+      coins: result.coins,
+      total_earned: result.total_earned,
+      unequippedFishingApparel: Boolean(result.unequippedSnapshot),
+    });
   });
 
   // ---------- 公开接口：浏览跳蚤市场在售挂单（游客免登录可用） ----------
@@ -1773,7 +2234,7 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
     const note = cleanText(body.note, 60);
 
     const db = getDb();
-    const listing = db.transaction(() => {
+    const txResult = db.transaction(() => {
       const ts = now();
       const activeCount = (
         db
@@ -1826,11 +2287,23 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
         )
         .get(Number(ins.lastInsertRowid)) as MarketListingJoinRow;
 
-      return serializeMarketListing(row);
+      const unequippedSnapshot = reconcileEquippedFishingApparel(db, user.id, ts);
+
+      return {
+        listing: serializeMarketListing(row),
+        unequippedSnapshot,
+      };
     })();
 
-    presence.broadcastMarketUpdated({ action: 'listed', listingId: listing.id });
-    return reply.send({ ok: true, listing });
+    if (txResult.unequippedSnapshot) {
+      presence.syncUserCosmetics(user.id, txResult.unequippedSnapshot);
+    }
+    presence.broadcastMarketUpdated({ action: 'listed', listingId: txResult.listing.id });
+    return reply.send({
+      ok: true,
+      listing: txResult.listing,
+      unequippedFishingApparel: Boolean(txResult.unequippedSnapshot),
+    });
   });
 
   // ---------- 已登录接口：卖家下架自己的在售挂单 ----------

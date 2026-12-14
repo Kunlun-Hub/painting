@@ -265,4 +265,116 @@ describe('TownPresence 2D 街区实时同场服务', () => {
     presence.notifyWalletUpdated(999999, 100, 50, '');
     presence.close();
   });
+
+  it('游客与登录用户全员互相可见、同步移动位置，且游客 chat/emote 仍被严格拦截不广播', () => {
+    const presence = new TownPresence(noopLogger);
+    const resident = createActiveUserSession('ResidentVis', 'vis-res@example.com');
+    const wsRes = new MockSocket();
+    const wsGuest1 = new MockSocket();
+    const wsGuest2 = new MockSocket();
+
+    presence.handle(wsRes as unknown as WebSocket, makeRequest(resident.token, '10.4.4.1'));
+    presence.handle(wsGuest1 as unknown as WebSocket, makeRequest(undefined, '10.4.4.2'));
+    presence.handle(wsGuest2 as unknown as WebSocket, makeRequest(undefined, '10.4.4.3'));
+
+    // 游客 2 的 joined 快照必须同时包含登录居民与游客 1
+    const g2Joined = wsGuest2.messages()[0] as {
+      players: Array<{ id: string; isGuest: boolean; nickname: string }>;
+      onlineCount: number;
+    };
+    assert.equal(g2Joined.onlineCount, 3);
+    assert.equal(g2Joined.players.length, 2);
+    assert.ok(g2Joined.players.some((p) => !p.isGuest && p.nickname === 'ResidentVis'));
+    assert.ok(g2Joined.players.some((p) => p.isGuest && /^游客 #\d{4}$/.test(p.nickname)));
+
+    // 登录居民收到两位游客的 join 广播
+    const resJoins = wsRes.messages().filter((m) => m.type === 'join') as Array<{
+      player: { isGuest: boolean };
+    }>;
+    assert.equal(resJoins.length, 2);
+    assert.ok(resJoins.every((j) => j.player.isGuest === true));
+
+    // 游客 1 发送移动 state，居民与游客 2 都能收到其最新位置
+    wsRes.sent.length = 0;
+    wsGuest1.sent.length = 0;
+    wsGuest2.sent.length = 0;
+    wsGuest1.receive({ type: 'state', x: 1360, y: 1040, dir: 'right', moving: true });
+    (presence as any).broadcastStates();
+
+    const resStates = wsRes.messages().find((m) => m.type === 'states') as
+      | { players: Array<{ id: string; x: number; y: number; isGuest: boolean }> }
+      | undefined;
+    assert.ok(resStates);
+    assert.equal(resStates.players.length, 3);
+    assert.ok(resStates.players.some((p) => p.isGuest && p.x === 1360 && p.y === 1040));
+
+    // 游客 1 尝试发 chat / emote：服务端只向该游客返回 AUTH_REQUIRED，绝不向居民或游客 2 广播
+    wsRes.sent.length = 0;
+    wsGuest1.sent.length = 0;
+    wsGuest2.sent.length = 0;
+    wsGuest1.receive({ type: 'chat', text: '游客禁止发言' });
+    wsGuest1.receive({ type: 'emote', key: 'wave' });
+    assert.equal(wsGuest1.messages().filter((m) => m.code === 'AUTH_REQUIRED').length, 2);
+    assert.equal(wsRes.messages().length, 0);
+    assert.equal(wsGuest2.messages().length, 0);
+
+    // 游客 1 离线，居民与游客 2 收到 leave 广播
+    wsGuest1.close();
+    assert.ok(wsRes.messages().some((m) => m.type === 'leave'));
+    assert.ok(wsGuest2.messages().some((m) => m.type === 'leave'));
+    assert.equal(presence.getOnlineCount(), 2);
+
+    presence.close();
+  });
+
+  it('骑乘高速载具同步给全街区并按载具移速倍率放宽服务端位移速度校验', () => {
+    const presence = new TownPresence(noopLogger);
+    const rider = createActiveUserSession('RiderPro', 'rider-pro@example.com');
+    const viewer = new MockSocket();
+    const wsRider = new MockSocket();
+
+    presence.handle(wsRider as unknown as WebSocket, makeRequest(rider.token, '10.5.5.1'));
+    presence.handle(viewer as unknown as WebSocket, makeRequest(undefined, '10.5.5.2'));
+
+    // 同步装备钓获限定服饰 + 星露魔法扫帚（2.25×）
+    viewer.sent.length = 0;
+    presence.syncUserCosmetics(rider.id, {
+      avatarColor: '#8b5cf6',
+      hat: null,
+      title: null,
+      aura: null,
+      outfit: null,
+      fishingApparel: 'apparel_silk_shawl',
+      vehicle: 'vehicle_broom',
+    });
+
+    const avatarUpd = viewer.messages().find((m) => m.type === 'avatar_updated') as
+      | { player: { fishingApparel: string | null; vehicle: string | null } }
+      | undefined;
+    assert.equal(avatarUpd?.player.fishingApparel, 'apparel_silk_shawl');
+    assert.equal(avatarUpd?.player.vehicle, 'vehicle_broom');
+
+    // 先建立一次状态基线，模拟 50ms 间隔高速位移 180px（步行上限 96px 会被拉回，2.25× 扫帚上限 216px 放行）
+    wsRider.receive({ type: 'state', x: 1000, y: 900, dir: 'right', moving: true, teleport: true });
+    const clientObj = (presence as any).userClients.get(rider.id);
+    clientObj.lastStateAt = Date.now() - 80;
+    wsRider.receive({ type: 'state', x: 1180, y: 900, dir: 'right', moving: true });
+    assert.equal(clientObj.player.x, 1180);
+
+    // 下车后（vehicle: null）同等瞬移 180px 会被基础速度上限裁剪
+    presence.syncUserCosmetics(rider.id, {
+      avatarColor: '#8b5cf6',
+      hat: null,
+      title: null,
+      aura: null,
+      outfit: null,
+      fishingApparel: 'apparel_silk_shawl',
+      vehicle: null,
+    });
+    clientObj.lastStateAt = Date.now() - 80;
+    wsRider.receive({ type: 'state', x: 1360, y: 900, dir: 'right', moving: true });
+    assert.ok(clientObj.player.x < 1360, `步行不应允许 80ms 位移 180px，实际 x=${clientObj.player.x}`);
+
+    presence.close();
+  });
 });

@@ -76,7 +76,8 @@ async function buyListing(listing: TownMarketListing): Promise<void> {
       delta: -res.priceCoins,
       label: `-${res.priceCoins} 币`,
     });
-    toast(`成交！已花 ${res.priceCoins} 币购入「${res.itemName}」，物品已收入背包`);
+    const wearHint = listing.item.category === 'apparel' ? '，快去背包点击「穿戴上身」吧！' : '，物品已收入背包';
+    toast(`成交！已花 ${res.priceCoins} 币购入「${res.itemName}」${wearHint}`);
     await loadMarket();
   } catch (err) {
     toast(err instanceof HttpError ? err.message : '购买失败');
@@ -244,6 +245,13 @@ onMounted(() => {
                   }"
                 >
                   {{ FISHING_RARITY_META[l.item.rarity].label }}
+                </span>
+                <span
+                  v-if="l.item.category === 'apparel'"
+                  class="town-cat-tag"
+                  style="color: #38bdf8; border-color: rgba(56, 189, 248, 0.45)"
+                >
+                  可穿戴
                 </span>
               </div>
               <div class="town-bag-meta">

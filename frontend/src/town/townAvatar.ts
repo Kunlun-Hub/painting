@@ -8,7 +8,13 @@ export interface AvatarDrawInput {
   hat: string | null;
   aura: string | null;
   outfit: string | null;
+  fishingApparel?: string | null;
   isGuest?: boolean;
+  /** 坐进载具（如敞篷老爷车）时隐藏下半身腿靴并抑制地面阴影 */
+  hideLegs?: boolean;
+  hideShadow?: boolean;
+  /** 强制站姿（骑乘载具时不迈步，保持自然骑姿） */
+  seated?: boolean;
 }
 
 const GRID_W = 24;
@@ -194,7 +200,8 @@ interface CharPalette {
 
 function resolvePalette(avatarColor: string, isGuest: boolean): CharPalette {
   if (isGuest) {
-    // 游客默认：温暖治愈的星露谷田园旅人/画师穿搭（暖栗发色 + 奶油针织衫 + 丹宁背带裤 + 陶红小围巾）
+    // 游客默认：温暖治愈的星露谷田园旅人/画师穿搭（暖栗发色 + 奶油针织衫 + 丹宁背带裤 + 个性暖色小围巾）
+    const scarfBase = parseHexRgba(avatarColor || '#d9663e');
     return {
       hairHi: parseHexRgba('#9a5f3c'),
       hairMid: parseHexRgba('#6d3e24'),
@@ -202,9 +209,9 @@ function resolvePalette(avatarColor: string, isGuest: boolean): CharPalette {
       shirtHi: CREAM_HI,
       shirtMid: CREAM_MID,
       shirtDark: CREAM_SHADE,
-      scarfHi: parseHexRgba('#f08a5d'),
-      scarfMid: parseHexRgba('#d9663e'),
-      scarfDark: parseHexRgba('#a34224'),
+      scarfHi: shadeRgba(scarfBase, 0.25),
+      scarfMid: scarfBase,
+      scarfDark: shadeRgba(scarfBase, -0.24),
       pantsHi: DENIM_HI,
       pantsMid: DENIM_MID,
       pantsDark: DENIM_DARK,
@@ -232,6 +239,207 @@ function resolvePalette(avatarColor: string, isGuest: boolean): CharPalette {
   };
 }
 
+/** 根据钓获限定鞋履决定靴子配色与细节点缀 */
+function paintFootFrontBack(
+  g: PixelGrid,
+  x: number,
+  y: number,
+  fishingApparel: string | null,
+): void {
+  if (fishingApparel === 'apparel_straw_sandals') {
+    // 湿漉漉的手工草鞋：温暖稻草编织鞋底 + 朱红草绳鞋带 + 露脚踝
+    const strawHi = parseHexRgba('#f2d47e');
+    const strawMid = parseHexRgba('#cfa246');
+    const strawDark = parseHexRgba('#966e24');
+    const cord = parseHexRgba('#c94a38');
+    fillRectPx(g, x + 1, y, 2, 1, SKIN_MID);
+    fillRectPx(g, x, y + 1, 4, 1, strawMid);
+    setPx(g, x + 1, y + 1, cord);
+    setPx(g, x + 2, y + 1, strawHi);
+    fillRectPx(g, x, y + 2, 4, 1, strawDark);
+  } else if (fishingApparel === 'apparel_faded_boots') {
+    // 褪色鹅黄雨靴：高筒亮黄雨靴 + 暖赭色鞋底
+    const yHi = parseHexRgba('#fef08a');
+    const yMid = parseHexRgba('#eab308');
+    const yDark = parseHexRgba('#a16207');
+    fillRectPx(g, x, y - 1, 4, 3, yMid);
+    fillRectPx(g, x + 1, y - 1, 2, 1, yHi);
+    setPx(g, x + 1, y, yHi);
+    fillRectPx(g, x, y + 2, 4, 1, yDark);
+  } else if (fishingApparel === 'apparel_pixel_sneakers') {
+    // 8-bit 像素帆布鞋：天青鞋面 + 奶白橡胶鞋底 + 绯红鞋带点缀
+    const cHi = parseHexRgba('#7dd3fc');
+    const cMid = parseHexRgba('#0ea5e9');
+    const red = parseHexRgba('#f43f5e');
+    fillRectPx(g, x, y, 4, 2, cMid);
+    setPx(g, x + 1, y, cHi);
+    setPx(g, x + 2, y, red);
+    fillRectPx(g, x, y + 2, 4, 1, WHITE);
+  } else {
+    fillRectPx(g, x, y, 4, 2, BOOT_MID);
+    setPx(g, x + 1, y, BOOT_HI);
+    fillRectPx(g, x, y + 2, 4, 1, BOOT_DARK);
+  }
+}
+
+function paintFootSide(
+  g: PixelGrid,
+  x: number,
+  y: number,
+  w: number,
+  shaded: boolean,
+  fishingApparel: string | null,
+): void {
+  if (fishingApparel === 'apparel_straw_sandals') {
+    const straw = shaded ? parseHexRgba('#966e24') : parseHexRgba('#cfa246');
+    const strawHi = parseHexRgba('#f2d47e');
+    fillRectPx(g, x, y, Math.max(2, w - 1), 1, shaded ? SKIN_SHADE : SKIN_MID);
+    fillRectPx(g, x, y + 1, w, 1, straw);
+    if (!shaded) setPx(g, x + 2, y + 1, parseHexRgba('#c94a38'));
+    if (!shaded && w >= 5) setPx(g, x + 3, y + 1, strawHi);
+    fillRectPx(g, x, y + 2, w, 1, parseHexRgba('#78551a'));
+  } else if (fishingApparel === 'apparel_faded_boots') {
+    const yMid = shaded ? parseHexRgba('#a16207') : parseHexRgba('#eab308');
+    const yHi = parseHexRgba('#fef08a');
+    fillRectPx(g, x, y - 1, w, 3, yMid);
+    if (!shaded) setPx(g, x + 2, y - 1, yHi);
+    fillRectPx(g, x, y + 2, w, 1, parseHexRgba('#854d0e'));
+  } else if (fishingApparel === 'apparel_pixel_sneakers') {
+    const cMid = shaded ? parseHexRgba('#0369a1') : parseHexRgba('#0ea5e9');
+    fillRectPx(g, x, y, w, 2, cMid);
+    if (!shaded) {
+      setPx(g, x + 2, y, parseHexRgba('#f43f5e'));
+      setPx(g, x + w - 1, y + 1, WHITE);
+    }
+    fillRectPx(g, x, y + 2, w, 1, shaded ? parseHexRgba('#cbd5e1') : WHITE);
+  } else {
+    fillRectPx(g, x, y, w, 2, shaded ? BOOT_DARK : BOOT_MID);
+    if (!shaded) setPx(g, x + 2, y, BOOT_HI);
+    fillRectPx(g, x, y + 2, w, 1, BOOT_DARK);
+  }
+}
+
+/** 钓获限定上装与绣花披肩（正面/背面） */
+function paintFishingApparelTorsoFrontBack(
+  g: PixelGrid,
+  ty: number,
+  isBack: boolean,
+  fishingApparel: string,
+  armLY: number,
+  armRY: number,
+): void {
+  if (fishingApparel === 'apparel_striped_sweater') {
+    // 海魂风复古条纹手织毛衣（藏青 + 奶油横条纹 + 螺纹领口）
+    const navyHi = parseHexRgba('#3b5998');
+    const navyMid = parseHexRgba('#243b6b');
+    const navyDark = parseHexRgba('#17254a');
+    for (let row = 0; row < 7; row += 1) {
+      const isStripe = row % 2 === 1;
+      const mid = isStripe ? CREAM_MID : navyMid;
+      const hi = isStripe ? CREAM_HI : navyHi;
+      const dark = isStripe ? CREAM_SHADE : navyDark;
+      fillRectPx(g, 8, ty + 1 + row, 8, 1, mid);
+      fillRectPx(g, 8, ty + 1 + row, 2, 1, hi);
+      fillRectPx(g, 14, ty + 1 + row, 2, 1, dark);
+    }
+    fillRectPx(g, 9, ty, 6, 1, navyHi);
+    // 条纹长袖
+    fillRectPx(g, 6, armLY, 2, 4, navyHi);
+    fillRectPx(g, 6, armLY + 1, 2, 1, CREAM_HI);
+    fillRectPx(g, 6, armLY + 3, 2, 1, CREAM_MID);
+    fillRectPx(g, 16, armRY, 2, 4, navyDark);
+    fillRectPx(g, 16, armRY + 1, 2, 1, CREAM_SHADE);
+    fillRectPx(g, 16, armRY + 3, 2, 1, CREAM_SHADE);
+    if (!isBack) {
+      fillRectPx(g, 10, ty + 1, 4, 1, CREAM_HI);
+    }
+  } else if (fishingApparel === 'apparel_denim_overalls') {
+    // 怀旧水洗牛仔背带裤 + 奶油白内搭短袖 + 亮铜胸扣
+    const dHi = parseHexRgba('#6d94bd');
+    const dMid = parseHexRgba('#496f96');
+    const dDark = parseHexRgba('#304c6b');
+    fillRectPx(g, 8, ty + 1, 8, 7, CREAM_MID);
+    fillRectPx(g, 8, ty + 1, 2, 7, CREAM_HI);
+    fillRectPx(g, 6, armLY, 2, 4, CREAM_HI);
+    fillRectPx(g, 16, armRY, 2, 4, CREAM_SHADE);
+    // 背带裤主体与双肩带
+    fillRectPx(g, 8, ty + 4, 8, 4, dMid);
+    fillRectPx(g, 8, ty + 4, 2, 4, dHi);
+    fillRectPx(g, 14, ty + 4, 2, 4, dDark);
+    fillRectPx(g, 9, ty + 1, 2, 3, dMid);
+    fillRectPx(g, 13, ty + 1, 2, 3, dDark);
+    if (!isBack) {
+      setPx(g, 9, ty + 4, GOLD_HI);
+      setPx(g, 14, ty + 4, GOLD_HI);
+      fillRectPx(g, 10, ty + 5, 4, 2, dHi);
+    } else {
+      // 背后交叉背带
+      fillRectPx(g, 10, ty + 2, 4, 2, dDark);
+      setPx(g, 11, ty + 3, dHi);
+    }
+  } else if (fishingApparel === 'apparel_silk_shawl') {
+    // 绣花丝绸披肩：深绯红丝绸肩披 + 金丝星花刺绣滚边（可叠穿在原有服装外！）
+    const sHi = parseHexRgba('#f43f5e');
+    const sMid = parseHexRgba('#be123c');
+    const sDark = parseHexRgba('#881337');
+    if (isBack) {
+      fillRectPx(g, 7, ty + 1, 10, 5, sMid);
+      fillRectPx(g, 8, ty + 1, 6, 2, sHi);
+      fillRectPx(g, 14, ty + 2, 3, 4, sDark);
+      // 下摆金色绣花边
+      fillRectPx(g, 7, ty + 6, 10, 1, GOLD_MID);
+      setPx(g, 9, ty + 4, GOLD_HI);
+      setPx(g, 12, ty + 3, GOLD_HI);
+      setPx(g, 14, ty + 4, GOLD_HI);
+    } else {
+      fillRectPx(g, 7, ty + 1, 10, 3, sMid);
+      fillRectPx(g, 8, ty + 1, 5, 1, sHi);
+      fillRectPx(g, 7, ty + 4, 3, 3, sMid);
+      fillRectPx(g, 14, ty + 4, 3, 3, sDark);
+      // 胸前金丝刺绣与流苏
+      setPx(g, 8, ty + 6, GOLD_HI);
+      setPx(g, 15, ty + 6, GOLD_MID);
+      setPx(g, 11, ty + 2, GOLD_HI);
+      setPx(g, 12, ty + 2, GOLD_HI);
+    }
+  }
+}
+
+/** 钓获限定上装与绣花披肩（朝右 3/4 侧面） */
+function paintFishingApparelTorsoSide(
+  g: PixelGrid,
+  ty: number,
+  fishingApparel: string,
+): void {
+  if (fishingApparel === 'apparel_striped_sweater') {
+    const navyMid = parseHexRgba('#243b6b');
+    const navyHi = parseHexRgba('#3b5998');
+    for (let row = 0; row < 7; row += 1) {
+      const isStripe = row % 2 === 1;
+      fillRectPx(g, 9, ty + 1 + row, 6, 1, isStripe ? CREAM_MID : navyMid);
+      if (!isStripe) setPx(g, 10, ty + 1 + row, navyHi);
+    }
+    fillRectPx(g, 10, ty, 4, 1, navyHi);
+  } else if (fishingApparel === 'apparel_denim_overalls') {
+    const dHi = parseHexRgba('#6d94bd');
+    const dMid = parseHexRgba('#496f96');
+    fillRectPx(g, 9, ty + 1, 6, 7, CREAM_MID);
+    fillRectPx(g, 9, ty + 4, 6, 4, dMid);
+    fillRectPx(g, 10, ty + 4, 2, 4, dHi);
+    fillRectPx(g, 11, ty + 1, 2, 3, dMid);
+    setPx(g, 12, ty + 4, GOLD_HI);
+  } else if (fishingApparel === 'apparel_silk_shawl') {
+    const sHi = parseHexRgba('#f43f5e');
+    const sMid = parseHexRgba('#be123c');
+    const sDark = parseHexRgba('#881337');
+    fillRectPx(g, 8, ty + 1, 7, 4, sMid);
+    fillRectPx(g, 9, ty + 1, 4, 2, sHi);
+    fillRectPx(g, 8, ty + 4, 3, 2, sDark);
+    fillRectPx(g, 8, ty + 5, 7, 1, GOLD_MID);
+    setPx(g, 11, ty + 3, GOLD_HI);
+  }
+}
+
 /** 绘制正面或背面星露谷人物蓝图 */
 function paintFrontOrBack(
   g: PixelGrid,
@@ -241,28 +449,28 @@ function paintFrontOrBack(
   pal: CharPalette,
   outfit: string | null,
   hat: string | null,
+  fishingApparel: string | null,
+  hideLegs: boolean,
 ): void {
   const bobY = walk === 0 ? 0 : -1;
 
-  // ---------- 1. 腿部与棕色皮靴（rows 26..31）----------
-  const leftLift = walk === 1 ? -1 : 0;
-  const rightLift = walk === 2 ? -1 : 0;
+  // ---------- 1. 腿部与鞋靴（rows 26..31）----------
+  if (!hideLegs) {
+    const leftLift = walk === 1 ? -1 : 0;
+    const rightLift = walk === 2 ? -1 : 0;
 
-  // 左腿 + 左靴
-  fillRectPx(g, 8, 26 + leftLift, 3, 3, pal.pantsMid);
-  setPx(g, 8, 26 + leftLift, pal.pantsHi);
-  setPx(g, 10, 27 + leftLift, pal.pantsDark);
-  fillRectPx(g, 7, 29 + leftLift, 4, 2, BOOT_MID);
-  setPx(g, 8, 29 + leftLift, BOOT_HI);
-  fillRectPx(g, 7, 31 + leftLift, 4, 1, BOOT_DARK);
+    // 左腿 + 左鞋
+    fillRectPx(g, 8, 26 + leftLift, 3, 3, pal.pantsMid);
+    setPx(g, 8, 26 + leftLift, pal.pantsHi);
+    setPx(g, 10, 27 + leftLift, pal.pantsDark);
+    paintFootFrontBack(g, 7, 29 + leftLift, fishingApparel);
 
-  // 右腿 + 右靴
-  fillRectPx(g, 13, 26 + rightLift, 3, 3, pal.pantsMid);
-  setPx(g, 13, 26 + rightLift, pal.pantsHi);
-  setPx(g, 15, 27 + rightLift, pal.pantsDark);
-  fillRectPx(g, 13, 29 + rightLift, 4, 2, BOOT_MID);
-  setPx(g, 14, 29 + rightLift, BOOT_HI);
-  fillRectPx(g, 13, 31 + rightLift, 4, 1, BOOT_DARK);
+    // 右腿 + 右鞋
+    fillRectPx(g, 13, 26 + rightLift, 3, 3, pal.pantsMid);
+    setPx(g, 13, 26 + rightLift, pal.pantsHi);
+    setPx(g, 15, 27 + rightLift, pal.pantsDark);
+    paintFootFrontBack(g, 13, 29 + rightLift, fishingApparel);
+  }
 
   // ---------- 2. 躯干与手臂（rows 18..26）----------
   const ty = 18 + bobY;
@@ -286,10 +494,15 @@ function paintFrontOrBack(
   fillRectPx(g, 14, ty + 1, 2, 7, pal.shirtDark);
   fillRectPx(g, 9, ty, 6, 1, pal.shirtHi);
 
-  // 领口 / 围巾 / 背带裤
-  if (!outfit) {
+  const fishingOverridesTorso =
+    fishingApparel === 'apparel_striped_sweater' || fishingApparel === 'apparel_denim_overalls';
+
+  // 领口 / 围巾 / 背带裤 / 商店服饰 / 钓获限定上装
+  if (fishingOverridesTorso && fishingApparel) {
+    paintFishingApparelTorsoFrontBack(g, ty, isBack, fishingApparel, armLY, armRY);
+  } else if (!outfit) {
     if (pal.hasOveralls) {
-      // 丹宁背带裤胸兜 + 金扣 + 暖陶红小围巾
+      // 丹宁背带裤胸兜 + 金扣 + 暖色小围巾
       fillRectPx(g, 8, ty + 4, 8, 4, pal.pantsMid);
       fillRectPx(g, 8, ty + 4, 2, 4, pal.pantsHi);
       fillRectPx(g, 14, ty + 4, 2, 4, pal.pantsDark);
@@ -321,6 +534,11 @@ function paintFrontOrBack(
     }
   } else {
     paintOutfitFrontBack(g, ty, isBack, outfit, armLY, armRY);
+  }
+
+  // 绣花丝绸披肩可优雅叠穿在任意上装/礼服之外
+  if (fishingApparel === 'apparel_silk_shawl') {
+    paintFishingApparelTorsoFrontBack(g, ty, isBack, fishingApparel, armLY, armRY);
   }
 
   // ---------- 3. 圆润可爱的星露谷头部与蓬松发丝（rows 6..17）----------
@@ -409,30 +627,29 @@ function paintSideRight(
   pal: CharPalette,
   outfit: string | null,
   hat: string | null,
+  fishingApparel: string | null,
+  hideLegs: boolean,
 ): void {
   const bobY = walk === 0 ? 0 : -1;
 
-  // ---------- 1. 侧面迈步腿与皮靴 ----------
-  if (walk === 0) {
-    fillRectPx(g, 10, 26, 4, 3, pal.pantsMid);
-    setPx(g, 10, 26, pal.pantsHi);
-    setPx(g, 13, 27, pal.pantsDark);
-    fillRectPx(g, 10, 29, 5, 2, BOOT_MID);
-    setPx(g, 12, 29, BOOT_HI);
-    fillRectPx(g, 10, 31, 5, 1, BOOT_DARK);
-  } else {
-    const frontShift = walk === 1 ? 2 : -2;
-    const backShift = -frontShift;
-    // 后腿（压暗）
-    fillRectPx(g, 10 + backShift, 26, 3, 3, pal.pantsDark);
-    fillRectPx(g, 10 + backShift, 29, 4, 2, BOOT_DARK);
-    fillRectPx(g, 10 + backShift, 31, 4, 1, BOOT_DARK);
-    // 前腿
-    fillRectPx(g, 10 + frontShift, 26, 3, 3, pal.pantsMid);
-    setPx(g, 10 + frontShift, 26, pal.pantsHi);
-    fillRectPx(g, 10 + frontShift, 29, 5, 2, BOOT_MID);
-    setPx(g, 12 + frontShift, 29, BOOT_HI);
-    fillRectPx(g, 10 + frontShift, 31, 5, 1, BOOT_DARK);
+  // ---------- 1. 侧面迈步腿与鞋靴 ----------
+  if (!hideLegs) {
+    if (walk === 0) {
+      fillRectPx(g, 10, 26, 4, 3, pal.pantsMid);
+      setPx(g, 10, 26, pal.pantsHi);
+      setPx(g, 13, 27, pal.pantsDark);
+      paintFootSide(g, 10, 29, 5, false, fishingApparel);
+    } else {
+      const frontShift = walk === 1 ? 2 : -2;
+      const backShift = -frontShift;
+      // 后腿（压暗）
+      fillRectPx(g, 10 + backShift, 26, 3, 3, pal.pantsDark);
+      paintFootSide(g, 10 + backShift, 29, 4, true, fishingApparel);
+      // 前腿
+      fillRectPx(g, 10 + frontShift, 26, 3, 3, pal.pantsMid);
+      setPx(g, 10 + frontShift, 26, pal.pantsHi);
+      paintFootSide(g, 10 + frontShift, 29, 5, false, fishingApparel);
+    }
   }
 
   // ---------- 2. 侧面躯干与前后摆动手臂 ----------
@@ -451,7 +668,12 @@ function paintSideRight(
   fillRectPx(g, 14, ty + 1, 1, 7, pal.shirtDark);
   fillRectPx(g, 10, ty, 4, 1, pal.shirtHi);
 
-  if (!outfit) {
+  const fishingOverridesTorso =
+    fishingApparel === 'apparel_striped_sweater' || fishingApparel === 'apparel_denim_overalls';
+
+  if (fishingOverridesTorso && fishingApparel) {
+    paintFishingApparelTorsoSide(g, ty, fishingApparel);
+  } else if (!outfit) {
     if (pal.hasOveralls) {
       fillRectPx(g, 9, ty + 4, 6, 4, pal.pantsMid);
       fillRectPx(g, 9, ty + 4, 2, 4, pal.pantsHi);
@@ -474,18 +696,28 @@ function paintSideRight(
 
   // 前景摆动手臂
   const armX = walk === 0 ? 10 : walk === 1 ? 8 : 12;
-  const armCol = outfit === 'outfit_tuxedo'
-    ? parseHexRgba('#232638')
-    : outfit === 'outfit_cyber'
-      ? parseHexRgba('#2d2966')
-      : outfit === 'outfit_hoodie'
-        ? parseHexRgba('#2d8a5c')
-        : outfit === 'outfit_barista'
-          ? parseHexRgba('#6d3c1e')
-          : pal.shirtHi;
+  const armCol =
+    fishingApparel === 'apparel_striped_sweater'
+      ? parseHexRgba('#243b6b')
+      : fishingApparel === 'apparel_denim_overalls'
+        ? CREAM_HI
+        : outfit === 'outfit_tuxedo'
+          ? parseHexRgba('#232638')
+          : outfit === 'outfit_cyber'
+            ? parseHexRgba('#2d2966')
+            : outfit === 'outfit_hoodie'
+              ? parseHexRgba('#2d8a5c')
+              : outfit === 'outfit_barista'
+                ? parseHexRgba('#6d3c1e')
+                : pal.shirtHi;
   fillRectPx(g, armX, ty + 2, 2, 4, armCol);
   fillRectPx(g, armX, ty + 6, 2, 2, SKIN_MID);
   setPx(g, armX, ty + 6, SKIN_LIGHT);
+
+  // 绣花丝绸披肩叠在肩臂外侧
+  if (fishingApparel === 'apparel_silk_shawl') {
+    paintFishingApparelTorsoSide(g, ty, fishingApparel);
+  }
 
   // ---------- 3. 侧面精致头像（蓬松后发 + 柔和圆润侧颜 + 闪亮大眼）----------
   const hy = 6 + bobY;
@@ -754,10 +986,12 @@ function getCachedAvatarCanvas(
   isGuest: boolean,
   outfit: string | null,
   hat: string | null,
+  fishingApparel: string | null,
+  hideLegs: boolean,
 ): HTMLCanvasElement {
   // hat_sprout 动态摇摆不进缓存 key，避免产生过多缓存项
   const staticHat = hat && hat !== 'hat_sprout' ? hat : '';
-  const key = `${dir}|${walk}|${blink ? 1 : 0}|${isGuest ? 'g' : avatarColor}|${outfit ?? ''}|${staticHat}`;
+  const key = `${dir}|${walk}|${blink ? 1 : 0}|${isGuest ? `g:${avatarColor}` : avatarColor}|${outfit ?? ''}|${staticHat}|${fishingApparel ?? ''}|${hideLegs ? 1 : 0}`;
   const hit = spriteCache.get(key);
   if (hit) return hit;
 
@@ -765,13 +999,13 @@ function getCachedAvatarCanvas(
   let grid = createGrid();
 
   if (dir === 'down') {
-    paintFrontOrBack(grid, false, walk, blink, pal, outfit, staticHat || null);
+    paintFrontOrBack(grid, false, walk, blink, pal, outfit, staticHat || null, fishingApparel, hideLegs);
   } else if (dir === 'up') {
-    paintFrontOrBack(grid, true, walk, false, pal, outfit, staticHat || null);
+    paintFrontOrBack(grid, true, walk, false, pal, outfit, staticHat || null, fishingApparel, hideLegs);
   } else if (dir === 'right') {
-    paintSideRight(grid, walk, blink, pal, outfit, staticHat || null);
+    paintSideRight(grid, walk, blink, pal, outfit, staticHat || null, fishingApparel, hideLegs);
   } else {
-    paintSideRight(grid, walk, blink, pal, outfit, staticHat || null);
+    paintSideRight(grid, walk, blink, pal, outfit, staticHat || null, fishingApparel, hideLegs);
     grid = mirrorGridX(grid);
   }
 
@@ -913,32 +1147,34 @@ export function drawStardewAvatar(
   ctx.translate(x, y);
   ctx.scale(scale, scale);
 
-  // 4 拍行走节奏：站立 -> 左迈 -> 站立 -> 右迈
+  // 4 拍行走节奏：站立 -> 左迈 -> 站立 -> 右迈（骑乘载具时保持自然坐姿/站姿）
   let walk: WalkFrame = 0;
   let bobPx = 0;
-  if (avatar.moving) {
+  if (avatar.moving && !avatar.seated) {
     const step = Math.floor(now / 155) % 4;
     walk = step === 1 ? 1 : step === 3 ? 2 : 0;
     bobPx = walk === 0 ? 0 : -2;
   } else {
-    // 静止时轻柔呼吸起伏
+    // 静止或骑乘时轻柔呼吸起伏
     bobPx = Math.sin(now * 0.0032) > 0.72 ? -1 : 0;
   }
 
   // 每 ~3.8 秒自然像素眨眼 130ms（按角色颜色错开相位，避免群像同步眨眼）
   const phaseSeed = (avatar.avatarColor?.charCodeAt(1) ?? 42) * 317;
-  const blink = !avatar.moving && (now + phaseSeed) % 3800 < 130;
+  const blink = (!avatar.moving || Boolean(avatar.seated)) && (now + phaseSeed) % 3800 < 130;
 
   // 1. 脚下光环 Aura
   if (avatar.aura) {
     drawAura(ctx, avatar.aura, now);
   }
 
-  // 2. 暖色调地面投影（贴合新人物宽度）
-  ctx.fillStyle = 'rgba(47, 28, 22, 0.28)';
-  ctx.beginPath();
-  ctx.ellipse(0, 12, 16.5, 6.2, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // 2. 暖色调地面投影（贴合新人物宽度；骑乘载具时由载具统一绘制地面投影）
+  if (!avatar.hideShadow) {
+    ctx.fillStyle = 'rgba(47, 28, 22, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 16.5, 6.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // 3. 离屏缓存的 24×34（48×68）像素角色精灵
   const sprite = getCachedAvatarCanvas(
@@ -949,10 +1185,12 @@ export function drawStardewAvatar(
     Boolean(avatar.isGuest),
     avatar.outfit,
     avatar.hat,
+    avatar.fishingApparel ?? null,
+    Boolean(avatar.hideLegs),
   );
   ctx.imageSmoothingEnabled = false;
   // row 32（靴底描边）对应 canvas y = 66；对齐到局部坐标 y = +12 → top = 12 - 66 = -54
-  ctx.drawImage(sprite, -24, -54 + (avatar.moving ? 0 : bobPx), 48, 68);
+  ctx.drawImage(sprite, -24, -54 + (avatar.moving && !avatar.seated ? 0 : bobPx), 48, 68);
 
   // 4. 动态摇摆头顶小嫩芽
   if (avatar.hat === 'hat_sprout') {

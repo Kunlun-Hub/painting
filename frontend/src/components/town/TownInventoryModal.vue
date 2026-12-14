@@ -8,28 +8,33 @@ import {
   type TownInventoryResponse,
 } from '@/api/client';
 import {
+  FISHING_APPAREL_META,
   FISHING_CATEGORY_LABELS,
   FISHING_CATEGORY_OPTIONS,
   FISHING_RARITY_META,
   formatCaughtContext,
 } from '@/town/townFishingMeta';
+import TownFishLeaderboardPanel from './TownFishLeaderboardPanel.vue';
 import { toast } from '@/ui/toast';
 
 const props = defineProps<{
   initialListItem?: TownInventoryItem | null;
+  initialTab?: 'bag' | 'catalog' | 'leaderboard';
+  equippedFishingApparel: string | null;
 }>();
 
 const emit = defineEmits<{
   close: [];
   coinsUpdated: [payload: { coins: number; delta: number; label: string }];
   inventorySynced: [data: TownInventoryResponse];
+  apparelEquipped: [itemKey: string | null];
   openMarket: [];
   goFishing: [];
 }>();
 
 const loading = ref(false);
 const data = ref<TownInventoryResponse | null>(null);
-const activeTab = ref<'bag' | 'catalog'>('bag');
+const activeTab = ref<'bag' | 'catalog' | 'leaderboard'>(props.initialTab ?? 'bag');
 const categoryFilter = ref<'all' | TownFishingCategory>('all');
 const busyKey = ref<string | null>(null);
 
@@ -79,12 +84,36 @@ function openListForm(item: TownInventoryItem): void {
   listForm.note = '';
 }
 
+async function toggleEquipApparel(item: TownInventoryItem): Promise<void> {
+  if (item.category !== 'apparel' || item.status !== 'owned') return;
+  const isWearing = props.equippedFishingApparel === item.item_key;
+  busyKey.value = `equip-${item.id}`;
+  try {
+    const res = await api.town.equipInventoryItem(item.id, !isWearing);
+    emit('apparelEquipped', res.equipped.fishingApparel);
+    toast(
+      !isWearing
+        ? `✨ 已穿戴限定服饰「${item.name}」并同步全街区！`
+        : `已卸下「${item.name}」`,
+    );
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '穿戴失败');
+  } finally {
+    busyKey.value = null;
+  }
+}
+
 async function recycleOne(item: TownInventoryItem): Promise<void> {
   busyKey.value = `recycle-${item.id}`;
   try {
     const res = await api.town.recycleItem(item.id);
     emit('coinsUpdated', { coins: res.coins, delta: res.earned, label: `+${res.earned} 币` });
-    toast(`回收「${item.name}」成功，获得 +${res.earned} 街区币`);
+    if (res.unequippedFishingApparel) {
+      emit('apparelEquipped', null);
+      toast(`回收「${item.name}」成功 (+${res.earned} 币)，已自动卸下该服饰`);
+    } else {
+      toast(`回收「${item.name}」成功，获得 +${res.earned} 街区币`);
+    }
     if (listingTarget.value?.id === item.id) listingTarget.value = null;
     await loadInventory();
   } catch (err) {
@@ -100,6 +129,9 @@ async function recycleAllCommon(): Promise<void> {
   try {
     const res = await api.town.recycleBatch({ rarity: 'common' });
     emit('coinsUpdated', { coins: res.coins, delta: res.earned, label: `+${res.earned} 币` });
+    if (res.unequippedFishingApparel) {
+      emit('apparelEquipped', null);
+    }
     toast(`已一键回收 ${res.recycledCount} 件普通物品，入账 +${res.earned} 街区币`);
     await loadInventory();
   } catch (err) {
@@ -119,12 +151,17 @@ async function submitListing(): Promise<void> {
   }
   busyKey.value = `list-${item.id}`;
   try {
-    await api.town.createMarketListing({
+    const res = await api.town.createMarketListing({
       item_id: item.id,
       price_coins: price,
       note: listForm.note.trim(),
     });
-    toast(`「${item.name}」已以 ${price} 币上架跳蚤集市！`);
+    if (res.unequippedFishingApparel) {
+      emit('apparelEquipped', null);
+      toast(`「${item.name}」已以 ${price} 币上架集市，并自动从身上卸下`);
+    } else {
+      toast(`「${item.name}」已以 ${price} 币上架跳蚤集市！`);
+    }
     listingTarget.value = null;
     await loadInventory();
   } catch (err) {
@@ -195,6 +232,13 @@ onMounted(() => {
           >
             收集图鉴 ({{ data?.unlockedCount ?? 0 }}/{{ data?.totalCount ?? 28 }})
           </button>
+          <button
+            class="town-tab"
+            :class="{ active: activeTab === 'leaderboard' }"
+            @click="activeTab = 'leaderboard'"
+          >
+            🏆 鱼王榜
+          </button>
         </div>
 
         <div class="town-row" style="gap: 8px">
@@ -210,8 +254,8 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 分类筛选 -->
-      <div class="town-tabs">
+      <!-- 分类筛选（背包与图鉴显示） -->
+      <div v-if="activeTab !== 'leaderboard'" class="town-tabs">
         <button
           v-for="cat in FISHING_CATEGORY_OPTIONS"
           :key="cat.key"
@@ -332,6 +376,19 @@ onMounted(() => {
               <div class="town-row" style="gap: 6px">
                 <template v-if="item.status === 'owned'">
                   <button
+                    v-if="item.category === 'apparel'"
+                    class="btn btn-sm"
+                    :class="{ 'btn-primary': equippedFishingApparel !== item.item_key }"
+                    :disabled="busyKey !== null"
+                    @click="toggleEquipApparel(item)"
+                  >
+                    {{
+                      equippedFishingApparel === item.item_key
+                        ? '已穿戴（卸下）'
+                        : `✨ 穿戴上身${FISHING_APPAREL_META[item.item_key] ? `·${FISHING_APPAREL_META[item.item_key].slotLabel}` : ''}`
+                    }}
+                  </button>
+                  <button
                     class="btn btn-sm"
                     :disabled="busyKey !== null"
                     @click="recycleOne(item)"
@@ -361,7 +418,7 @@ onMounted(() => {
       </template>
 
       <!-- Tab 2：收集图鉴 -->
-      <template v-else>
+      <template v-else-if="activeTab === 'catalog'">
         <div class="town-catalog-grid">
           <div
             v-for="entry in filteredCatalog"
@@ -388,6 +445,9 @@ onMounted(() => {
           </div>
         </div>
       </template>
+
+      <!-- Tab 3：全站鱼王排行榜 -->
+      <TownFishLeaderboardPanel v-else />
     </div>
   </div>
 </template>

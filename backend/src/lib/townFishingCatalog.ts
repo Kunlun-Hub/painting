@@ -5,6 +5,8 @@ export type FishingCategory = 'fish' | 'apparel' | 'antique' | 'curio';
 export type FishingRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 export type FishingGrade = 'normal' | 'good' | 'perfect';
 
+export type FishingApparelSlot = 'footwear' | 'outfit' | 'shawl';
+
 export interface FishingItemDef {
   key: string;
   category: FishingCategory;
@@ -12,6 +14,7 @@ export interface FishingItemDef {
   name: string;
   icon: string;
   description: string;
+  wearSlot?: FishingApparelSlot;
   minCm?: number;
   maxCm?: number;
   basePrice: number;
@@ -201,6 +204,7 @@ export const TOWN_FISHING_CATALOG: readonly FishingItemDef[] = [
     rarity: 'common',
     name: '湿漉漉的草鞋',
     icon: '🩴',
+    wearSlot: 'footwear',
     description: '不知哪位前辈落进池塘的手工草鞋，晾干后还带着青草清香。',
     basePrice: 12,
     weatherBoost: { cloudy: 1.2 },
@@ -211,6 +215,7 @@ export const TOWN_FISHING_CATALOG: readonly FishingItemDef[] = [
     rarity: 'common',
     name: '褪色雨靴',
     icon: '🥾',
+    wearSlot: 'footwear',
     description: '一只饱经风霜的鹅黄色雨靴，靴筒里还藏着两颗小石子。',
     basePrice: 16,
     weatherBoost: { rain: 1.3, cloudy: 1.25 },
@@ -221,6 +226,7 @@ export const TOWN_FISHING_CATALOG: readonly FishingItemDef[] = [
     rarity: 'uncommon',
     name: '像素帆布鞋',
     icon: '👟',
+    wearSlot: 'footwear',
     description: '鞋底印着 8-bit 格纹的限量帆布鞋，擦净后依然很潮。',
     basePrice: 36,
     weatherBoost: { cloudy: 1.35, sunny: 1.15 },
@@ -231,6 +237,7 @@ export const TOWN_FISHING_CATALOG: readonly FishingItemDef[] = [
     rarity: 'rare',
     name: '复古条纹毛衣',
     icon: '🧶',
+    wearSlot: 'outfit',
     description: '海魂风手织条纹毛衣，防水袋封存完好，保暖又有年代感。',
     basePrice: 72,
     weatherBoost: { cloudy: 1.3, fog: 1.2 },
@@ -241,6 +248,7 @@ export const TOWN_FISHING_CATALOG: readonly FishingItemDef[] = [
     rarity: 'rare',
     name: '怀旧牛仔背带裤',
     icon: '👖',
+    wearSlot: 'outfit',
     description: '星露谷牧场同款水洗牛仔背带裤，胸袋里还别着一枚小铜扣。',
     basePrice: 82,
     weatherBoost: { cloudy: 1.3, breezy: 1.2 },
@@ -251,6 +259,7 @@ export const TOWN_FISHING_CATALOG: readonly FishingItemDef[] = [
     rarity: 'epic',
     name: '绣花丝绸披肩',
     icon: '🧣',
+    wearSlot: 'shawl',
     description: '丝线绣满星辰与花叶的高定披肩，轻盈垂顺，集市抢手货。',
     basePrice: 150,
     weatherBoost: { breezy: 1.4, fog: 1.3 },

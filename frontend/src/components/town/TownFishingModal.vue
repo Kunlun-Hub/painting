@@ -11,9 +11,11 @@ import {
 } from '@/api/client';
 import { TOWN_TIME_PERIODS } from '@/town/townEnvironment';
 import {
+  FISHING_APPAREL_META,
   FISHING_CATEGORY_LABELS,
   FISHING_RARITY_META,
 } from '@/town/townFishingMeta';
+import TownFishLeaderboardPanel from './TownFishLeaderboardPanel.vue';
 import { toast } from '@/ui/toast';
 
 export type FishingUiPhase = 'idle' | 'waiting' | 'biting' | 'caught';
@@ -26,20 +28,24 @@ const props = defineProps<{
   unlockedCount: number;
   totalCount: number;
   cooldownSec: number;
+  equippedFishingApparel: string | null;
 }>();
 
 const emit = defineEmits<{
   close: [];
   phaseChange: [phase: FishingUiPhase];
   caught: [res: TownFishingCastResponse];
-  recycled: [payload: { itemId: number; earned: number; coins: number }];
+  recycled: [payload: { itemId: number; earned: number; coins: number; unequippedFishingApparel?: boolean }];
+  apparelEquipped: [itemKey: string | null];
   openListItem: [item: TownInventoryItem];
   openInventory: [];
 }>();
 
+const modalTab = ref<'fish' | 'leaderboard'>('fish');
 const phase = ref<FishingUiPhase>('idle');
 const busy = ref(false);
 const recycleBusy = ref(false);
+const equipBusy = ref(false);
 const recycledCurrent = ref(false);
 const lastResult = ref<TownFishingCastResponse | null>(null);
 const lastGrade = ref<TownFishingGrade>('normal');
@@ -167,12 +173,40 @@ async function recycleCaught(): Promise<void> {
   try {
     const res = await api.town.recycleItem(item.id);
     recycledCurrent.value = true;
-    emit('recycled', { itemId: item.id, earned: res.earned, coins: res.coins });
+    emit('recycled', {
+      itemId: item.id,
+      earned: res.earned,
+      coins: res.coins,
+      unequippedFishingApparel: res.unequippedFishingApparel,
+    });
+    if (res.unequippedFishingApparel) {
+      emit('apparelEquipped', null);
+    }
     toast(`已回收「${item.name}」，获得 +${res.earned} 街区币`);
   } catch (err) {
     toast(err instanceof HttpError ? err.message : '回收失败');
   } finally {
     recycleBusy.value = false;
+  }
+}
+
+async function toggleEquipCaughtApparel(): Promise<void> {
+  const item = lastResult.value?.item;
+  if (!item || item.category !== 'apparel' || equipBusy.value || recycledCurrent.value) return;
+  const isWearing = props.equippedFishingApparel === item.item_key;
+  equipBusy.value = true;
+  try {
+    const res = await api.town.equipInventoryItem(item.id, !isWearing);
+    emit('apparelEquipped', res.equipped.fishingApparel);
+    toast(
+      !isWearing
+        ? `✨ 已穿戴限定服饰「${item.name}」并同步全街区！`
+        : `已卸下「${item.name}」`,
+    );
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '穿戴失败');
+  } finally {
+    equipBusy.value = false;
   }
 }
 
@@ -192,7 +226,7 @@ function resetToCast(): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.code !== 'Space') return;
+  if (modalTab.value !== 'fish' || event.code !== 'Space') return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   event.preventDefault();
@@ -229,6 +263,28 @@ onBeforeUnmount(() => {
         <button class="town-close-btn" @click="emit('close')">×</button>
       </div>
 
+      <div class="town-tabs" style="margin-bottom: 12px">
+        <button
+          type="button"
+          class="town-tab"
+          :class="{ active: modalTab === 'fish' }"
+          @click="modalTab = 'fish'"
+        >
+          🎣 湖畔垂钓
+        </button>
+        <button
+          type="button"
+          class="town-tab"
+          :class="{ active: modalTab === 'leaderboard' }"
+          @click="modalTab = 'leaderboard'"
+        >
+          🏆 鱼王榜
+        </button>
+      </div>
+
+      <TownFishLeaderboardPanel v-if="modalTab === 'leaderboard'" />
+
+      <template v-else>
       <!-- 当前鱼情（天气 + 时段实时加成） -->
       <div class="town-fish-env-bar">
         <span class="town-env-chip">
@@ -359,6 +415,18 @@ onBeforeUnmount(() => {
         <div class="town-row" style="justify-content: space-between; margin-top: 14px">
           <div class="town-row" style="gap: 8px">
             <button
+              v-if="lastResult.item.category === 'apparel' && !recycledCurrent"
+              class="btn btn-sm btn-primary"
+              :disabled="equipBusy"
+              @click="toggleEquipCaughtApparel"
+            >
+              {{
+                equippedFishingApparel === lastResult.item.item_key
+                  ? `✓ 已穿戴 (${FISHING_APPAREL_META[lastResult.item.item_key]?.slotLabel ?? '服饰'} · 卸下)`
+                  : `✨ 穿戴上身 (${FISHING_APPAREL_META[lastResult.item.item_key]?.slotLabel ?? '服饰'})`
+              }}
+            </button>
+            <button
               class="btn btn-sm"
               :disabled="recycleBusy || recycledCurrent"
               @click="recycleCaught"
@@ -388,6 +456,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      </template>
     </div>
   </div>
 </template>

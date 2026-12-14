@@ -18,6 +18,7 @@ import {
   type TownWeatherState,
 } from '@/api/client';
 import ThemeToggle from '@/components/ThemeToggle.vue';
+import TownFishLeaderboardPanel from '@/components/town/TownFishLeaderboardPanel.vue';
 import TownFishingModal, { type FishingUiPhase } from '@/components/town/TownFishingModal.vue';
 import TownInventoryModal from '@/components/town/TownInventoryModal.vue';
 import TownMarketModal from '@/components/town/TownMarketModal.vue';
@@ -35,6 +36,7 @@ import {
 } from '@/town/townEnvironment';
 import {
   findNearbyInteractive,
+  getBillboardFrontSpot,
   hitTestInteractive,
   moveWithCollision,
   TELEPORT_LANDMARKS,
@@ -43,6 +45,7 @@ import {
   TOWN_W,
   type InteractiveTarget,
 } from '@/town/townMap';
+import { getVehicleMeta, getVehicleSpeed } from '@/town/townVehicle';
 import { MINIMAP_PADDING, TownMinimapRenderer } from '@/town/townMinimap';
 import {
   drawPixelAvatar,
@@ -70,12 +73,14 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const previewCanvasRef = ref<HTMLCanvasElement | null>(null);
 const minimapCanvasRef = ref<HTMLCanvasElement | null>(null);
 const minimapOpen = ref(
-  typeof window === 'undefined' ? true : !window.matchMedia('(max-width: 820px)').matches,
+  typeof window === 'undefined' ? true : !window.matchMedia('(max-width: 900px)').matches,
 );
 const loading = ref(true);
 const socketStatus = ref<TownSocketStatus>('connecting');
 const onlineCount = ref(1);
 const selfSocketId = ref('');
+const selfGuestName = ref('观光游客');
+const selfGuestColor = ref('#e07a5f');
 
 const slots = ref<TownBillboardSlot[]>([]);
 const jobs = ref<TownJobDef[]>([]);
@@ -110,8 +115,10 @@ const localPlayer = reactive({
   moving: false,
 });
 const walkTarget = ref<{ x: number; y: number; until: number } | null>(null);
+const pendingInteractive = ref<InteractiveTarget | null>(null);
 const remotePlayers = ref<TownRemotePlayer[]>([]);
 const nearbyTarget = ref<InteractiveTarget | null>(null);
+const selectedPlayer = ref<TownRemotePlayer | null>(null);
 
 // 气泡与飘字
 const chatBubbles = new Map<string, ChatBubble>();
@@ -143,7 +150,9 @@ type ModalKind =
   | 'notices'
   | 'fishing'
   | 'inventory'
-  | 'market';
+  | 'market'
+  | 'leaderboard'
+  | 'player';
 const activeModal = ref<ModalKind>(null);
 
 // 时间系统（默认跟随现实时间，支持自由切换四时段）与全街区动态天气
@@ -204,22 +213,36 @@ const liveCooldowns = reactive<Record<string, number>>({});
 let workTickTimer: ReturnType<typeof setInterval> | null = null;
 let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
-// 装扮商店状态
-const shopCategory = ref<'hat' | 'title' | 'aura' | 'outfit'>('hat');
+// 装扮商店状态（含载具与四朝向预览）
+const shopCategory = ref<'hat' | 'title' | 'aura' | 'outfit' | 'vehicle'>('hat');
 const shopBusyKey = ref<string | null>(null);
+const vehicleToggleBusy = ref(false);
+const previewDir = ref<TownDir>('right');
 const tryOn = reactive<{
   hat: string | null;
   title: string | null;
   aura: string | null;
   outfit: string | null;
+  fishingApparel: string | null;
+  vehicle: string | null;
   avatarColor: string;
 }>({
   hat: null,
   title: null,
   aura: null,
   outfit: null,
+  fishingApparel: null,
+  vehicle: null,
   avatarColor: '#e07a5f',
 });
+
+const activeVehicleKey = computed(() =>
+  me.value?.wallet.riding_vehicle ? me.value.wallet.equipped_vehicle : null,
+);
+const activeVehicleMeta = computed(() => getVehicleMeta(activeVehicleKey.value));
+const ownsAnyVehicle = computed(() =>
+  (me.value?.ownedCosmetics ?? []).some((key) => key.startsWith('vehicle_')),
+);
 
 // 打卡/点歌/公告状态
 const checkinBusy = ref(false);
@@ -252,7 +275,7 @@ const TIER_LABELS: Record<string, string> = {
   poster: '公园海报',
 };
 
-// 引擎实例与键盘状态
+// 引擎实例、键盘与移动端固定 360° 虚拟摇杆状态
 const renderer = new TownRenderer();
 const minimapRenderer = new TownMinimapRenderer();
 let lastMinimapDraw = 0;
@@ -262,7 +285,80 @@ let lastFrameTs = 0;
 let cameraX = TOWN_SPAWN.x - 480;
 let cameraY = TOWN_SPAWN.y - 320;
 const keysPressed = new Set<string>();
-const dpadState = reactive({ up: false, down: false, left: false, right: false });
+
+const JOYSTICK_MAX_RADIUS = 38;
+const joystickBaseRef = ref<HTMLDivElement | null>(null);
+const joystickDragging = ref(false);
+const joystickKnob = reactive({ x: 0, y: 0 });
+const joystickVec = reactive({ x: 0, y: 0 });
+let joystickPointerId: number | null = null;
+
+function updateJoystickFromPoint(clientX: number, clientY: number): void {
+  const el = joystickBaseRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const rawDx = clientX - cx;
+  const rawDy = clientY - cy;
+  const dist = Math.hypot(rawDx, rawDy);
+  const clamped = Math.min(JOYSTICK_MAX_RADIUS, dist);
+  const angle = Math.atan2(rawDy, rawDx);
+  const kx = dist > 0.5 ? Math.cos(angle) * clamped : 0;
+  const ky = dist > 0.5 ? Math.sin(angle) * clamped : 0;
+  joystickKnob.x = kx;
+  joystickKnob.y = ky;
+
+  const norm = clamped / JOYSTICK_MAX_RADIUS;
+  if (norm < 0.08) {
+    joystickVec.x = 0;
+    joystickVec.y = 0;
+  } else {
+    joystickVec.x = (kx / JOYSTICK_MAX_RADIUS);
+    joystickVec.y = (ky / JOYSTICK_MAX_RADIUS);
+  }
+}
+
+function handleJoystickPointerDown(event: PointerEvent): void {
+  event.stopPropagation();
+  event.preventDefault();
+  if (joystickPointerId !== null) return;
+  joystickPointerId = event.pointerId;
+  joystickDragging.value = true;
+  walkTarget.value = null;
+  pendingInteractive.value = null;
+  try {
+    (event.currentTarget as HTMLElement)?.setPointerCapture(event.pointerId);
+  } catch {
+    // ignore
+  }
+  updateJoystickFromPoint(event.clientX, event.clientY);
+}
+
+function handleJoystickPointerMove(event: PointerEvent): void {
+  if (joystickPointerId !== event.pointerId) return;
+  event.stopPropagation();
+  event.preventDefault();
+  updateJoystickFromPoint(event.clientX, event.clientY);
+}
+
+function resetJoystick(event?: PointerEvent): void {
+  if (event && joystickPointerId !== event.pointerId) return;
+  if (event) {
+    event.stopPropagation();
+    try {
+      (event.currentTarget as HTMLElement)?.releasePointerCapture(event.pointerId);
+    } catch {
+      // ignore
+    }
+  }
+  joystickPointerId = null;
+  joystickDragging.value = false;
+  joystickKnob.x = 0;
+  joystickKnob.y = 0;
+  joystickVec.x = 0;
+  joystickVec.y = 0;
+}
 
 function showBanner(text: string): void {
   bannerText.value = text;
@@ -396,6 +492,10 @@ function closeEnvMenus(): void {
 function openFishingModal(): void {
   closeEnvMenus();
   if (!requireLoginForAction('登录后即可在动物园池塘抛竿钓鱼')) return;
+  // 走进池塘垂钓时自动收起载具站立钓鱼
+  if (me.value?.wallet.riding_vehicle) {
+    void setVehicleRiding(false, true);
+  }
   localPlayer.dir = 'down';
   fishingPhase.value = 'idle';
   activeModal.value = 'fishing';
@@ -412,6 +512,58 @@ function openInventoryModal(listItem: TownInventoryItem | null = null): void {
 function openMarketModal(): void {
   closeEnvMenus();
   activeModal.value = 'market';
+}
+
+function openLeaderboardModal(): void {
+  closeEnvMenus();
+  activeModal.value = 'leaderboard';
+}
+
+function handleFishingApparelEquipped(itemKey: string | null): void {
+  if (me.value) {
+    me.value.wallet.equipped_fishing_apparel = itemKey;
+  }
+  tryOn.fishingApparel = itemKey;
+  if (activeModal.value === 'shop') {
+    renderAvatarPreview();
+  }
+}
+
+async function setVehicleRiding(riding: boolean, silent = false): Promise<void> {
+  if (!isActive() || vehicleToggleBusy.value) return;
+  vehicleToggleBusy.value = true;
+  try {
+    const res = await api.town.toggleVehicle(riding);
+    if (me.value) {
+      me.value.wallet.equipped_vehicle = res.vehicle;
+      me.value.wallet.riding_vehicle = res.riding;
+    }
+    if (!silent) {
+      const meta = getVehicleMeta(res.vehicle);
+      toast(
+        res.riding && meta
+          ? `🚲 已骑上「${meta.name}」（移速 ${meta.speedMultiplier}×）`
+          : '已下车收起载具',
+      );
+    }
+  } catch (err) {
+    if (!silent) {
+      toast(err instanceof HttpError ? err.message : '切换载具状态失败');
+    }
+  } finally {
+    vehicleToggleBusy.value = false;
+  }
+}
+
+async function handleToggleVehicle(): Promise<void> {
+  closeEnvMenus();
+  if (!requireLoginForAction('登录后即可购买并骑乘街区载具')) return;
+  if (!me.value?.wallet.equipped_vehicle && !ownsAnyVehicle.value) {
+    toast('你还没有街区载具，先去潮品店挑一辆吧！');
+    openShopModal('vehicle');
+    return;
+  }
+  await setVehicleRiding(!me.value?.wallet.riding_vehicle);
 }
 
 function handleFishingCaught(res: TownFishingCastResponse): void {
@@ -454,6 +606,8 @@ function syncTryOnFromWallet(): void {
   tryOn.title = w.equipped_title;
   tryOn.aura = w.equipped_aura;
   tryOn.outfit = w.equipped_outfit;
+  tryOn.fishingApparel = w.equipped_fishing_apparel ?? null;
+  tryOn.vehicle = w.equipped_vehicle ?? null;
   tryOn.avatarColor = w.avatar_color;
 }
 
@@ -510,8 +664,12 @@ function triggerInteractive(target: InteractiveTarget): void {
   }
 }
 
-function openShopModal(): void {
+function openShopModal(initialTab?: 'hat' | 'title' | 'aura' | 'outfit' | 'vehicle'): void {
   syncTryOnFromWallet();
+  if (initialTab) {
+    shopCategory.value = initialTab;
+  }
+  previewDir.value = shopCategory.value === 'vehicle' ? 'right' : 'down';
   activeModal.value = 'shop';
   void nextTick(renderAvatarPreview);
 }
@@ -695,11 +853,22 @@ function previewItem(item: TownCosmeticDef): void {
   if (item.category === 'title') tryOn.title = tryOn.title === item.key ? null : item.key;
   if (item.category === 'aura') tryOn.aura = tryOn.aura === item.key ? null : item.key;
   if (item.category === 'outfit') tryOn.outfit = tryOn.outfit === item.key ? null : item.key;
+  if (item.category === 'vehicle') {
+    tryOn.vehicle = tryOn.vehicle === item.key ? null : item.key;
+    previewDir.value = 'right';
+  }
+  renderAvatarPreview();
+}
+
+function cyclePreviewDir(): void {
+  const order: TownDir[] = ['down', 'right', 'up', 'left'];
+  const idx = order.indexOf(previewDir.value);
+  previewDir.value = order[(idx + 1) % order.length];
   renderAvatarPreview();
 }
 
 async function buyItem(item: TownCosmeticDef): Promise<void> {
-  if (!requireLoginForAction('登录后即可购买像素装扮')) return;
+  if (!requireLoginForAction('登录后即可购买像素装扮与载具')) return;
   shopBusyKey.value = item.key;
   try {
     const res = await api.town.buyCosmetic(item.key);
@@ -710,7 +879,7 @@ async function buyItem(item: TownCosmeticDef): Promise<void> {
       }
     }
     toast(`已购入「${item.name}」`);
-    // 购买后直接穿戴
+    // 购买后直接穿戴或骑乘
     await equipItem(item.category, item.key);
   } catch (err) {
     toast(err instanceof HttpError ? err.message : '购买失败');
@@ -720,25 +889,35 @@ async function buyItem(item: TownCosmeticDef): Promise<void> {
 }
 
 async function equipItem(
-  category: 'hat' | 'title' | 'aura' | 'outfit',
+  category: 'hat' | 'title' | 'aura' | 'outfit' | 'vehicle',
   key: string | null,
 ): Promise<void> {
-  if (!requireLoginForAction('登录后即可穿戴装扮')) return;
+  if (!requireLoginForAction('登录后即可穿戴装扮或骑乘载具')) return;
   shopBusyKey.value = key ?? `clear-${category}`;
   try {
-    const res = await api.town.equipAvatar({ [category]: key });
+    const res = await api.town.equipAvatar({
+      [category]: key,
+      ...(category === 'vehicle' ? { riding: Boolean(key) } : {}),
+    });
     if (me.value) {
       me.value.wallet.equipped_hat = res.equipped.hat;
       me.value.wallet.equipped_title = res.equipped.title;
       me.value.wallet.equipped_aura = res.equipped.aura;
       me.value.wallet.equipped_outfit = res.equipped.outfit;
+      me.value.wallet.equipped_fishing_apparel = res.equipped.fishingApparel;
+      me.value.wallet.equipped_vehicle = res.equipped.equippedVehicle;
+      me.value.wallet.riding_vehicle = res.equipped.ridingVehicle;
       me.value.wallet.avatar_color = res.equipped.avatarColor;
     }
     syncTryOnFromWallet();
     renderAvatarPreview();
-    toast(key ? '已穿戴并同步全街区' : '已卸下装扮');
+    if (category === 'vehicle') {
+      toast(key ? '🚲 已装备并骑上载具，按 V 键可随时上下车' : '已收起载具');
+    } else {
+      toast(key ? '已穿戴并同步全街区' : '已卸下装扮');
+    }
   } catch (err) {
-    toast(err instanceof HttpError ? err.message : '穿戴失败');
+    toast(err instanceof HttpError ? err.message : '操作失败');
   } finally {
     shopBusyKey.value = null;
   }
@@ -763,21 +942,24 @@ function renderAvatarPreview(): void {
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingEnabled = false;
+  const showVehicle = shopCategory.value === 'vehicle' ? tryOn.vehicle : null;
   drawPixelAvatar(
     ctx,
     canvas.width / 2,
-    canvas.height / 2 + 44,
+    canvas.height / 2 + (showVehicle ? 40 : 44),
     {
-      dir: 'down',
-      moving: false,
+      dir: previewDir.value,
+      moving: Boolean(showVehicle),
       avatarColor: tryOn.avatarColor,
       hat: tryOn.hat,
       aura: tryOn.aura,
       outfit: tryOn.outfit,
+      fishingApparel: tryOn.fishingApparel,
+      vehicle: showVehicle,
       isGuest: false,
     },
     performance.now(),
-    1.72,
+    showVehicle ? 1.48 : 1.72,
   );
 }
 
@@ -836,6 +1018,45 @@ function sendQuickEmote(key: string): void {
 }
 
 // ---------- Canvas 点击、键盘、主循环 ----------
+function hitTestRemotePlayer(worldX: number, worldY: number): TownRemotePlayer | null {
+  for (let i = remotePlayers.value.length - 1; i >= 0; i -= 1) {
+    const p = remotePlayers.value[i];
+    if (
+      Math.abs(worldX - p.x) <= 22 &&
+      worldY >= p.y - 54 &&
+      worldY <= p.y + 18
+    ) {
+      return p;
+    }
+  }
+  return null;
+}
+
+function openPlayerProfile(player: TownRemotePlayer): void {
+  if (player.isGuest || !player.userId) {
+    toast(`${player.nickname} 正在街区观光漫步中～`);
+    return;
+  }
+  selectedPlayer.value = player;
+  activeModal.value = 'player';
+}
+
+function visitSelectedPlayerProfile(): void {
+  const p = selectedPlayer.value;
+  if (!p || p.isGuest) return;
+  if (!requireLoginForAction('登录后即可查看居民主页与作品集')) return;
+  closeModal();
+  void router.push(`/u/${encodeURIComponent(p.nickname)}`);
+}
+
+function visitSelectedPlayerHall(): void {
+  const p = selectedPlayer.value;
+  if (!p || p.isGuest || !p.userId) return;
+  if (!requireLoginForAction('登录后即可拜访居民的私人 3D 展厅')) return;
+  closeModal();
+  void router.push(`/hall/visit/${p.userId}`);
+}
+
 function handleCanvasPointerDown(event: PointerEvent): void {
   closeEnvMenus();
   if (activeModal.value) return;
@@ -845,12 +1066,39 @@ function handleCanvasPointerDown(event: PointerEvent): void {
   const worldX = cameraX + (event.clientX - rect.left);
   const worldY = cameraY + (event.clientY - rect.top);
 
+  // 1. 优先检测点击其他在线居民或游客
+  const hitPlayer = hitTestRemotePlayer(worldX, worldY);
+  if (hitPlayer) {
+    openPlayerProfile(hitPlayer);
+    return;
+  }
+
+  // 2. 检测点击广告牌或互动地标
   const hit = hitTestInteractive(worldX, worldY, slots.value);
   if (hit) {
+    if (hit.type === 'billboard') {
+      const front = getBillboardFrontSpot(hit.slot);
+      const dist = Math.hypot(localPlayer.x - front.x, localPlayer.y - front.y);
+      const samePending =
+        pendingInteractive.value?.type === 'billboard' &&
+        pendingInteractive.value.slot.id === hit.slot.id;
+      if (dist <= 96 || samePending) {
+        pendingInteractive.value = null;
+        walkTarget.value = null;
+        triggerInteractive(hit);
+      } else {
+        // 远距离点击广告牌：寻路至正前方安全站位，抵达后自动打开详情
+        walkTarget.value = { x: front.x, y: front.y, until: performance.now() + 900 };
+        pendingInteractive.value = hit;
+      }
+      return;
+    }
+    pendingInteractive.value = null;
     triggerInteractive(hit);
     return;
   }
 
+  pendingInteractive.value = null;
   walkTarget.value = {
     x: Math.max(40, Math.min(TOWN_W - 40, worldX)),
     y: Math.max(40, Math.min(TOWN_H - 40, worldY)),
@@ -890,9 +1138,13 @@ function onKeyDown(event: KeyboardEvent): void {
   if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
     keysPressed.add(k);
     walkTarget.value = null;
+    pendingInteractive.value = null;
   } else if (k === 'e' && nearbyTarget.value) {
     event.preventDefault();
     triggerInteractive(nearbyTarget.value);
+  } else if (k === 'v') {
+    event.preventDefault();
+    void handleToggleVehicle();
   }
 }
 
@@ -938,34 +1190,49 @@ function stepAndRender(ts: number): void {
   const dt = lastFrameTs ? Math.min(0.05, (ts - lastFrameTs) / 1000) : 0.016;
   lastFrameTs = ts;
 
-  // 1. 本地角色移动（键盘 + D-pad + 点击寻路）
+  // 1. 本地角色移动（键盘 + 移动端 360° 虚拟摇杆 + 点击寻路）
   let vx = 0;
   let vy = 0;
-  if (keysPressed.has('w') || keysPressed.has('arrowup') || dpadState.up) vy -= 1;
-  if (keysPressed.has('s') || keysPressed.has('arrowdown') || dpadState.down) vy += 1;
-  if (keysPressed.has('a') || keysPressed.has('arrowleft') || dpadState.left) vx -= 1;
-  if (keysPressed.has('d') || keysPressed.has('arrowright') || dpadState.right) vx += 1;
+  let analogScale = 1;
+  if (keysPressed.has('w') || keysPressed.has('arrowup')) vy -= 1;
+  if (keysPressed.has('s') || keysPressed.has('arrowdown')) vy += 1;
+  if (keysPressed.has('a') || keysPressed.has('arrowleft')) vx -= 1;
+  if (keysPressed.has('d') || keysPressed.has('arrowright')) vx += 1;
+
+  if (vx === 0 && vy === 0 && (joystickVec.x !== 0 || joystickVec.y !== 0)) {
+    vx = joystickVec.x;
+    vy = joystickVec.y;
+    analogScale = Math.min(1, Math.hypot(vx, vy));
+  }
 
   if (vx === 0 && vy === 0 && walkTarget.value) {
     const dx = walkTarget.value.x - localPlayer.x;
     const dy = walkTarget.value.y - localPlayer.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 10) {
+    if (dist < 12) {
       walkTarget.value = null;
+      if (pendingInteractive.value) {
+        const target = pendingInteractive.value;
+        pendingInteractive.value = null;
+        triggerInteractive(target);
+      }
     } else {
       vx = dx / dist;
       vy = dy / dist;
     }
   }
 
-  const speed = 240;
+  const speed = 240 * getVehicleSpeed(activeVehicleKey.value) * analogScale;
   if (vx !== 0 || vy !== 0) {
     const len = Math.hypot(vx, vy) || 1;
     const nx = (vx / len) * speed * dt;
     const ny = (vy / len) * speed * dt;
-    const moved = moveWithCollision(localPlayer.x, localPlayer.y, nx, ny);
+    const moved = moveWithCollision(localPlayer.x, localPlayer.y, nx, ny, undefined, slots.value);
     const stuck = Math.abs(moved.x - localPlayer.x) < 0.05 && Math.abs(moved.y - localPlayer.y) < 0.05;
-    if (stuck) walkTarget.value = null;
+    if (stuck) {
+      walkTarget.value = null;
+      pendingInteractive.value = null;
+    }
     localPlayer.x = moved.x;
     localPlayer.y = moved.y;
     localPlayer.moving = !stuck;
@@ -1010,17 +1277,20 @@ function stepAndRender(ts: number): void {
       const wallet = me.value?.wallet;
       const selfAvatar: RenderAvatar = {
         id: selfSocketId.value || 'local',
-        nickname: isActive() ? authState.user?.nickname || '我' : '游客（我）',
+        userId: authState.user?.id ?? null,
+        nickname: isActive() ? authState.user?.nickname || '我' : selfGuestName.value,
         x: localPlayer.x,
         y: localPlayer.y,
         dir: localPlayer.dir,
         moving: localPlayer.moving,
-        avatarColor: wallet?.avatar_color ?? '#e07a5f',
-        hat: wallet?.equipped_hat ?? null,
-        title: wallet?.equipped_title ?? null,
-        titleLabel: titleTextOf(wallet?.equipped_title ?? null),
-        aura: wallet?.equipped_aura ?? null,
-        outfit: wallet?.equipped_outfit ?? null,
+        avatarColor: isActive() ? wallet?.avatar_color ?? '#e07a5f' : selfGuestColor.value,
+        hat: isActive() ? wallet?.equipped_hat ?? null : null,
+        title: isActive() ? wallet?.equipped_title ?? null : null,
+        titleLabel: isActive() ? titleTextOf(wallet?.equipped_title ?? null) : null,
+        aura: isActive() ? wallet?.equipped_aura ?? null : null,
+        outfit: isActive() ? wallet?.equipped_outfit ?? null : null,
+        fishingApparel: isActive() ? wallet?.equipped_fishing_apparel ?? null : null,
+        vehicle: isActive() ? activeVehicleKey.value : null,
         isSelf: true,
         isGuest: !isActive(),
       };
@@ -1109,6 +1379,10 @@ onMounted(() => {
     }),
     onJoined: (payload) => {
       selfSocketId.value = payload.selfId;
+      if (payload.isGuest && payload.self) {
+        selfGuestName.value = payload.self.nickname || '观光游客';
+        selfGuestColor.value = payload.self.avatarColor || '#e07a5f';
+      }
       remotePlayers.value = payload.players;
       onlineCount.value = Math.max(1, payload.onlineCount);
       if (payload.weather) {
@@ -1337,10 +1611,26 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           <span class="town-login-long">游客观光 · 登录解锁互动</span>
           <span class="town-login-short">登录 / 注册</span>
         </button>
+        <button
+          class="town-pill town-pill-vehicle"
+          :class="{ accent: Boolean(activeVehicleKey) }"
+          :disabled="vehicleToggleBusy"
+          :title="activeVehicleMeta ? `当前骑乘：${activeVehicleMeta.name}（${activeVehicleMeta.speedMultiplier}× · 按 V 上下车）` : '街区载具（按 V 快捷上下车）'"
+          @click="handleToggleVehicle"
+        >
+          {{
+            activeVehicleMeta
+              ? `🚲 下车`
+              : ownsAnyVehicle || me?.wallet.equipped_vehicle
+                ? '🚲 上车'
+                : '🚲 载具'
+          }}
+        </button>
+        <button class="town-pill" @click="openLeaderboardModal">🏆 鱼王榜</button>
         <button class="town-pill" @click="openInventoryModal()">🎒 背包</button>
         <button class="town-pill" @click="openMarketModal">🏪 集市</button>
-        <button class="town-pill town-pill-minor" @click="openShopModal">装扮店</button>
-        <button class="town-pill town-pill-minor" @click="openDirectoryModal">广告牌 (18)</button>
+        <button class="town-pill town-pill-minor" @click="openShopModal()">装扮店</button>
+        <button class="town-pill town-pill-minor" @click="openDirectoryModal">广告牌</button>
         <button class="town-pill town-pill-minor" @click="activeModal = 'notices'">公告板</button>
         <button v-if="isAdmin()" class="town-pill" @click="router.push('/admin/town')">街区后台</button>
       </div>
@@ -1411,37 +1701,62 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       </div>
     </div>
 
-    <!-- 移动端方向键 -->
-    <div class="town-dpad">
-      <div></div>
+    <!-- 移动端固定 360° 虚拟摇杆（替换原有方向键 D-Pad） -->
+    <div
+      ref="joystickBaseRef"
+      class="town-joystick"
+      :class="{ dragging: joystickDragging }"
+      aria-label="虚拟摇杆"
+      @pointerdown="handleJoystickPointerDown"
+      @pointermove="handleJoystickPointerMove"
+      @pointerup="resetJoystick"
+      @pointercancel="resetJoystick"
+      @lostpointercapture="resetJoystick"
+    >
+      <div class="town-joystick-ring">
+        <span class="town-joystick-tick north"></span>
+        <span class="town-joystick-tick south"></span>
+        <span class="town-joystick-tick west"></span>
+        <span class="town-joystick-tick east"></span>
+      </div>
+      <div
+        class="town-joystick-knob"
+        :style="{ transform: `translate3d(${joystickKnob.x}px, ${joystickKnob.y}px, 0)` }"
+      >
+        <span class="town-joystick-core"></span>
+      </div>
+    </div>
+
+    <!-- 移动端右下角精简快捷操作键（互动 E + 上下车，零遮挡零重叠） -->
+    <div v-if="!activeModal" class="town-mobile-actions">
       <button
-        class="town-dpad-btn"
-        @pointerdown.prevent="dpadState.up = true"
-        @pointerup="dpadState.up = false"
-        @pointerleave="dpadState.up = false"
-      >▲</button>
-      <div></div>
+        type="button"
+        class="town-mobile-btn"
+        :class="{ active: Boolean(activeVehicleKey) }"
+        :disabled="vehicleToggleBusy"
+        @click.stop="handleToggleVehicle"
+      >
+        <span class="town-mobile-btn-ico">{{ activeVehicleKey ? '🚶' : '🚲' }}</span>
+        <span>{{ activeVehicleKey ? '下车' : '上车' }}</span>
+      </button>
       <button
-        class="town-dpad-btn"
-        @pointerdown.prevent="dpadState.left = true"
-        @pointerup="dpadState.left = false"
-        @pointerleave="dpadState.left = false"
-      >◀</button>
-      <div></div>
-      <button
-        class="town-dpad-btn"
-        @pointerdown.prevent="dpadState.right = true"
-        @pointerup="dpadState.right = false"
-        @pointerleave="dpadState.right = false"
-      >▶</button>
-      <div></div>
-      <button
-        class="town-dpad-btn"
-        @pointerdown.prevent="dpadState.down = true"
-        @pointerup="dpadState.down = false"
-        @pointerleave="dpadState.down = false"
-      >▼</button>
-      <div></div>
+        type="button"
+        class="town-mobile-btn primary"
+        :class="{ pulse: Boolean(nearbyTarget) }"
+        :disabled="!nearbyTarget"
+        @click.stop="nearbyTarget && triggerInteractive(nearbyTarget)"
+      >
+        <span class="town-mobile-btn-ico">E</span>
+        <span>
+          {{
+            nearbyTarget
+              ? nearbyTarget.type === 'billboard'
+                ? '广告牌'
+                : nearbyTarget.spot.label.slice(0, 4)
+              : '互动'
+          }}
+        </span>
+      </button>
     </div>
 
     <!-- 底部气泡聊天与快捷表情栏 -->
@@ -1674,7 +1989,7 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               <div class="town-row">
                 <button
                   class="btn btn-sm"
-                  @click="() => { teleportTo(slot.x + slot.w / 2, slot.y + slot.h + 44, slot.name); closeModal(); }"
+                  @click="() => { const front = getBillboardFrontSpot(slot); teleportTo(front.x, front.y, slot.name); closeModal(); }"
                 >前往查看</button>
                 <button
                   class="btn btn-sm btn-primary"
@@ -1783,7 +2098,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
 
         <div class="town-shop-layout">
           <div class="town-avatar-stage">
-            <canvas ref="previewCanvasRef" width="150" height="150" />
+            <canvas ref="previewCanvasRef" width="160" height="160" />
+            <button type="button" class="btn btn-sm" @click="cyclePreviewDir">
+              ↻ 旋转预览（{{ previewDir === 'down' ? '正面' : previewDir === 'right' ? '右侧' : previewDir === 'up' ? '背面' : '左侧' }}）
+            </button>
             <div v-if="titleTextOf(tryOn.title)" style="font-size: 11.5px; color: var(--gold-hi); font-weight: 700">
               「{{ titleTextOf(tryOn.title) }}」
             </div>
@@ -1806,6 +2124,11 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               <button class="town-tab" :class="{ active: shopCategory === 'title' }" @click="shopCategory = 'title'">头顶称号</button>
               <button class="town-tab" :class="{ active: shopCategory === 'aura' }" @click="shopCategory = 'aura'">脚下光环</button>
               <button class="town-tab" :class="{ active: shopCategory === 'outfit' }" @click="shopCategory = 'outfit'">像素服饰</button>
+              <button
+                class="town-tab"
+                :class="{ active: shopCategory === 'vehicle' }"
+                @click="() => { shopCategory = 'vehicle'; previewDir = 'right'; renderAvatarPreview(); }"
+              >🚲 载具</button>
             </div>
 
             <div class="town-grid-2">
@@ -1818,29 +2141,37 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
                     ></span>
                     <strong style="font-size: 13.5px">{{ item.name }}</strong>
                   </div>
-                  <span style="font-size: 12px; color: var(--gold-hi)">{{ item.price }} 币</span>
+                  <span style="font-size: 12px; color: var(--gold-hi); font-weight: 700">{{ item.price }} 币</span>
+                </div>
+                <div v-if="item.category === 'vehicle'" class="town-row" style="gap: 6px; margin-bottom: 6px">
+                  <span class="town-vehicle-badge">⚡ {{ item.speedMultiplier ?? 1 }}× 移速</span>
+                  <span v-if="item.hasHeadlight" class="town-vehicle-badge light">🔦 夜间车灯</span>
+                  <span v-if="item.trailKind === 'sparkle'" class="town-vehicle-badge magic">✨ 星尘尾迹</span>
                 </div>
                 <p style="font-size: 12px; color: var(--muted); margin-bottom: 10px">{{ item.description }}</p>
                 <div class="town-row">
-                  <button class="btn btn-sm" @click="previewItem(item)">试穿</button>
+                  <button class="btn btn-sm" @click="previewItem(item)">
+                    {{ item.category === 'vehicle' ? '试骑' : '试穿' }}
+                  </button>
                   <template v-if="ownedSet.has(item.key)">
                     <button
                       v-if="
                         me?.wallet.equipped_hat === item.key ||
                         me?.wallet.equipped_title === item.key ||
                         me?.wallet.equipped_aura === item.key ||
-                        me?.wallet.equipped_outfit === item.key
+                        me?.wallet.equipped_outfit === item.key ||
+                        (item.category === 'vehicle' && me?.wallet.equipped_vehicle === item.key && me?.wallet.riding_vehicle)
                       "
                       class="btn btn-sm"
                       :disabled="shopBusyKey !== null"
-                      @click="equipItem(item.category, null)"
-                    >卸下</button>
+                      @click="item.category === 'vehicle' ? setVehicleRiding(false) : equipItem(item.category, null)"
+                    >{{ item.category === 'vehicle' ? '下车' : '卸下' }}</button>
                     <button
                       v-else
                       class="btn btn-sm btn-primary"
                       :disabled="shopBusyKey !== null"
                       @click="equipItem(item.category, item.key)"
-                    >穿戴</button>
+                    >{{ item.category === 'vehicle' ? '骑乘' : '穿戴' }}</button>
                   </template>
                   <button
                     v-else
@@ -2017,10 +2348,12 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       :unlocked-count="fishingUnlockedCount"
       :total-count="fishingTotalCount"
       :cooldown-sec="fishingCooldownSec"
+      :equipped-fishing-apparel="me?.wallet.equipped_fishing_apparel ?? null"
       @close="closeModal"
       @phase-change="(p) => { fishingPhase = p; }"
       @caught="handleFishingCaught"
       @recycled="handleFishingRecycled"
+      @apparel-equipped="handleFishingApparelEquipped"
       @open-list-item="(item) => openInventoryModal(item)"
       @open-inventory="openInventoryModal()"
     />
@@ -2029,9 +2362,11 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
     <TownInventoryModal
       v-if="activeModal === 'inventory'"
       :initial-list-item="pendingListItem"
+      :equipped-fishing-apparel="me?.wallet.equipped_fishing_apparel ?? null"
       @close="closeModal"
       @coins-updated="handleModalCoinsUpdated"
       @inventory-synced="applyInventoryMeta"
+      @apparel-equipped="handleFishingApparelEquipped"
       @open-market="openMarketModal"
       @go-fishing="goFishingFromModal"
     />
@@ -2047,5 +2382,43 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       @coins-updated="handleModalCoinsUpdated"
       @open-inventory="openInventoryModal()"
     />
+
+    <!-- ===================== 弹窗 12：全站鱼王排行榜（游客免登录可看） ===================== -->
+    <div v-if="activeModal === 'leaderboard'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal wide">
+        <div class="town-modal-head">
+          <div>
+            <h2>🏆 全站鱼王排行榜</h2>
+            <p class="town-modal-sub">
+              单尾巨鱼王 Top 15 · 12 种鱼类全站纪录 · 图鉴收集达人榜（游客免登录可查看）
+            </p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+        <TownFishLeaderboardPanel />
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 13：街区居民名片 ===================== -->
+    <div v-if="activeModal === 'player' && selectedPlayer" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal" style="max-width: 400px">
+        <div class="town-modal-head">
+          <div>
+            <h2>{{ selectedPlayer.nickname }}</h2>
+            <p class="town-modal-sub">
+              {{ titleTextOf(selectedPlayer.title) ? `称号：${titleTextOf(selectedPlayer.title)}` : 'AND888 街区居民' }}
+              <template v-if="getVehicleMeta(selectedPlayer.vehicle)">
+                · 正在骑乘 {{ getVehicleMeta(selectedPlayer.vehicle)?.name }}
+              </template>
+            </p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+        <div class="town-row" style="justify-content: flex-end; gap: 8px">
+          <button class="btn" @click="visitSelectedPlayerProfile">👤 访问主页</button>
+          <button class="btn btn-primary" @click="visitSelectedPlayerHall">🏛️ 进入私人 3D 展厅</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

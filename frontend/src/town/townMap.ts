@@ -173,14 +173,103 @@ export const FOUNTAIN: Rect = { x: 1236, y: 856, w: 128, h: 108 };
 /** 公园生态水池 */
 export const PARK_POND: Rect = { x: 370, y: 1515, w: 300, h: 145 };
 
-/** 动物园池塘北岸木质钓台 */
+/** 动物园池塘北岸木质钓台（允许玩家自由走上去钓鱼） */
 export const POND_FISHING_PIER: Rect = { x: 492, y: 1492, w: 56, h: 46 };
 
-/** 所有静态实体碰撞盒（建筑 + 喷泉 + 池塘） */
-export const SOLID_RECTS: readonly Rect[] = [
-  ...BUILDINGS.map((b) => ({ x: b.x + 6, y: b.y + 18, w: b.w - 12, h: b.h - 22 })),
-  { x: FOUNTAIN.x + 8, y: FOUNTAIN.y + 8, w: FOUNTAIN.w - 16, h: FOUNTAIN.h - 16 },
-  { x: PARK_POND.x + 12, y: PARK_POND.y + 12, w: PARK_POND.w - 24, h: PARK_POND.h - 24 },
+/** 与后端 townCatalog 同步的 18 块路边广告牌默认几何坐标（用于离线/首帧及单元测试碰撞） */
+export interface BillboardFootprint extends Rect {
+  id: string;
+}
+
+export const DEFAULT_BILLBOARD_SLOTS: readonly BillboardFootprint[] = [
+  // 中心广场 LED 巨屏（2 块）
+  { id: 'plaza-mega-west', x: 1010, y: 610, w: 230, h: 112 },
+  { id: 'plaza-mega-east', x: 1360, y: 610, w: 230, h: 112 },
+  // 商业大道灯箱（6 块）
+  { id: 'ave-west-1', x: 240, y: 725, w: 154, h: 82 },
+  { id: 'ave-west-2', x: 470, y: 725, w: 154, h: 82 },
+  { id: 'ave-west-3', x: 700, y: 725, w: 154, h: 82 },
+  { id: 'ave-east-1', x: 1746, y: 725, w: 154, h: 82 },
+  { id: 'ave-east-2', x: 1976, y: 725, w: 154, h: 82 },
+  { id: 'ave-east-3', x: 2206, y: 725, w: 154, h: 82 },
+  // 美术馆前展板（4 块）
+  { id: 'gallery-1', x: 316, y: 446, w: 132, h: 74 },
+  { id: 'gallery-2', x: 510, y: 446, w: 132, h: 74 },
+  { id: 'gallery-3', x: 716, y: 446, w: 132, h: 74 },
+  { id: 'gallery-4', x: 1780, y: 446, w: 132, h: 74 },
+  // 游戏街区霓虹牌（3 块）
+  { id: 'arcade-1', x: 1740, y: 1085, w: 138, h: 76 },
+  { id: 'arcade-2', x: 1960, y: 1085, w: 138, h: 76 },
+  { id: 'arcade-3', x: 2210, y: 1240, w: 138, h: 76 },
+  // 公园长廊海报（3 块）
+  { id: 'park-1', x: 330, y: 1095, w: 118, h: 70 },
+  { id: 'park-2', x: 540, y: 1095, w: 118, h: 70 },
+  { id: 'park-3', x: 750, y: 1095, w: 118, h: 70 },
+];
+
+/** 将单块广告牌坐标转换为实体底座与立柱碰撞盒（保留上方屏幕空间以实现屋后/牌后 Y-Sorting 遮挡） */
+export function getBillboardCollider(slot: Rect): Rect {
+  return {
+    x: slot.x + 4,
+    y: slot.y + slot.h - 24,
+    w: Math.max(24, slot.w - 8),
+    h: 38,
+  };
+}
+
+/** 点击广告牌或导航前往时，自动计算其正前方安全无碰撞站位 */
+export function getBillboardFrontSpot(slot: Rect): { x: number; y: number } {
+  return {
+    x: Math.round(slot.x + slot.w / 2),
+    y: Math.min(TOWN_H - 56, Math.round(slot.y + slot.h + 42)),
+  };
+}
+
+/** 5 座主建筑实体碰撞盒（4 座主馆精确墙体地基 + 动物园门楼左右石柱与栅栏，留出宽敞拱门通道） */
+export const BUILDING_SOLID_RECTS: readonly Rect[] = BUILDINGS.flatMap<Rect>((b) => {
+  if (b.id === 'zoo-gate') {
+    // 门楼居中拱门 doorX = 520，留出 x: 480..560（80px 净宽）供玩家沿公园石板路自由通行
+    return [
+      { x: b.x + 4, y: b.y + 65, w: b.doorX - 40 - (b.x + 4), h: b.h - 68 },
+      { x: b.doorX + 40, y: b.y + 65, w: b.x + b.w - 4 - (b.doorX + 40), h: b.h - 68 },
+    ];
+  }
+  return [{ x: b.x + 4, y: b.y + 34, w: b.w - 8, h: b.h - 36 }];
+});
+
+/** 公园生态池塘水面实体碰撞盒（拆分为左/右/南三段，为北岸木质钓台让出安全可站立区域） */
+export const POND_WATER_SOLID_RECTS: readonly Rect[] = [
+  {
+    x: PARK_POND.x + 6,
+    y: PARK_POND.y + 5,
+    w: POND_FISHING_PIER.x - 2 - (PARK_POND.x + 6),
+    h: PARK_POND.h - 11,
+  },
+  {
+    x: POND_FISHING_PIER.x + POND_FISHING_PIER.w + 2,
+    y: PARK_POND.y + 5,
+    w: PARK_POND.x + PARK_POND.w - 6 - (POND_FISHING_PIER.x + POND_FISHING_PIER.w + 2),
+    h: PARK_POND.h - 11,
+  },
+  {
+    x: POND_FISHING_PIER.x - 2,
+    y: POND_FISHING_PIER.y + POND_FISHING_PIER.h + 2,
+    w: POND_FISHING_PIER.w + 4,
+    h: PARK_POND.y + PARK_POND.h - 6 - (POND_FISHING_PIER.y + POND_FISHING_PIER.h + 2),
+  },
+];
+
+/** 街区全部实体亭摊与打工点底座碰撞盒（确保门前/摊前留足互动触发区，不可穿摊而过） */
+export const KIOSK_SOLID_RECTS: readonly Rect[] = [
+  { x: 1278, y: 382, w: 44, h: 24 }, // 潮品店门前展示架
+  { x: 1098, y: 1022, w: 64, h: 36 }, // 每日打卡亭
+  { x: 1438, y: 1022, w: 64, h: 36 }, // 街角点歌台
+  { x: 1262, y: 1142, w: 76, h: 30 }, // 涂鸦公告板
+  { x: 1445, y: 1184, w: 80, h: 34 }, // 跳蚤集市摊位
+  { x: 896, y: 444, w: 48, h: 30 }, // 画廊导览站
+  { x: 1012, y: 854, w: 56, h: 30 }, // 街头派单车
+  { x: 1654, y: 1294, w: 52, h: 30 }, // 霓虹维修箱
+  { x: 1532, y: 854, w: 56, h: 30 }, // 像素咖啡摊
 ];
 
 /** 互动地标、街边亭子与 4 个打工点 */
@@ -426,11 +515,11 @@ export interface StreetPropDef {
 
 export const STREET_PROPS: ReadonlyArray<StreetPropDef> = [
   { id: 'bench-plaza-west', kind: 'bench', x: 1055, y: 990 },
-  { id: 'bench-plaza-east', kind: 'bench', x: 1450, y: 780 },
-  { id: 'bench-park-north', kind: 'bench', x: 610, y: 1120 },
-  { id: 'bench-park-south', kind: 'bench', x: 742, y: 1335 },
-  { id: 'planter-plaza-nw', kind: 'planter', x: 978, y: 740 },
-  { id: 'planter-plaza-ne', kind: 'planter', x: 1618, y: 740 },
+  { id: 'bench-plaza-east', kind: 'bench', x: 1500, y: 816 },
+  { id: 'bench-park-north', kind: 'bench', x: 640, y: 1255 },
+  { id: 'bench-park-south', kind: 'bench', x: 782, y: 1335 },
+  { id: 'planter-plaza-nw', kind: 'planter', x: 944, y: 760 },
+  { id: 'planter-plaza-ne', kind: 'planter', x: 1648, y: 760 },
   { id: 'planter-plaza-sw', kind: 'planter', x: 978, y: 1095 },
   { id: 'planter-plaza-se', kind: 'planter', x: 1618, y: 1095 },
   { id: 'cafe-plaza-east', kind: 'cafe', x: 1560, y: 990 },
@@ -441,6 +530,62 @@ export const STREET_PROPS: ReadonlyArray<StreetPropDef> = [
   { id: 'crates-arcade-east', kind: 'crates', x: 2200, y: 1380 },
   { id: 'sign-park-path', kind: 'sign', x: 568, y: 1060 },
 ];
+
+/** 树木树干底座碰撞盒 */
+export const TREE_TRUNK_SOLID_RECTS: readonly Rect[] = TREES.map((t) => ({
+  x: Math.round(t.x - 10),
+  y: Math.round(t.y + t.r * 0.2),
+  w: 20,
+  h: Math.round(t.r * 0.55),
+}));
+
+/** 花坛实体碰撞盒 */
+export const FLOWER_BED_SOLID_RECTS: readonly Rect[] = FLOWER_BEDS.map((bed) => ({
+  x: bed.x + 4,
+  y: bed.y + 4,
+  w: bed.w - 8,
+  h: bed.h - 8,
+}));
+
+/** 长椅与大型街景道具底座碰撞盒 */
+export const STREET_PROP_SOLID_RECTS: readonly Rect[] = STREET_PROPS.flatMap<Rect>((p) => {
+  if (p.kind === 'bench') return [{ x: p.x - 28, y: p.y - 14, w: 56, h: 16 }];
+  if (p.kind === 'planter') return [{ x: p.x - 14, y: p.y - 14, w: 28, h: 16 }];
+  if (p.kind === 'cafe') return [{ x: p.x - 22, y: p.y - 16, w: 44, h: 20 }];
+  if (p.kind === 'vending' || p.kind === 'cabinet' || p.kind === 'crates') {
+    return [{ x: p.x - 16, y: p.y - 14, w: 32, h: 16 }];
+  }
+  return [];
+});
+
+/** 除广告牌外的所有静态实体碰撞盒 */
+export const STATIC_SOLID_RECTS: readonly Rect[] = [
+  ...BUILDING_SOLID_RECTS,
+  { x: FOUNTAIN.x + 8, y: FOUNTAIN.y + 8, w: FOUNTAIN.w - 16, h: FOUNTAIN.h - 16 },
+  ...POND_WATER_SOLID_RECTS,
+  ...KIOSK_SOLID_RECTS,
+  ...TREE_TRUNK_SOLID_RECTS,
+  ...FLOWER_BED_SOLID_RECTS,
+  ...STREET_PROP_SOLID_RECTS,
+];
+
+/** 默认完整实体碰撞盒（含全部 5 座建筑、18 块路边广告牌、喷泉、池塘水面、亭摊、树干、花坛、长椅） */
+export const SOLID_RECTS: readonly Rect[] = [
+  ...STATIC_SOLID_RECTS,
+  ...DEFAULT_BILLBOARD_SLOTS.map(getBillboardCollider),
+];
+
+let cachedSlotsRef: readonly Rect[] | null = null;
+let cachedAllSolidRects: readonly Rect[] = SOLID_RECTS;
+
+/** 获取当前场景全部实体碰撞盒（若传入实时广告牌列表则按其坐标动态生成） */
+export function getAllSolidRects(slots?: readonly Rect[]): readonly Rect[] {
+  if (!slots || slots.length === 0) return SOLID_RECTS;
+  if (slots === cachedSlotsRef) return cachedAllSolidRects;
+  cachedSlotsRef = slots;
+  cachedAllSolidRects = [...STATIC_SOLID_RECTS, ...slots.map(getBillboardCollider)];
+  return cachedAllSolidRects;
+}
 
 /** 街灯坐标 */
 export const STREETLIGHTS: ReadonlyArray<{ x: number; y: number }> = [
@@ -460,11 +605,16 @@ export const STREETLIGHTS: ReadonlyArray<{ x: number; y: number }> = [
   { x: 1415, y: 1340 },
 ];
 
-function overlapsAny(x: number, y: number, radius: number): boolean {
+function overlapsRects(
+  x: number,
+  y: number,
+  radius: number,
+  rects: readonly Rect[],
+): boolean {
   if (x < 32 + radius || x > TOWN_W - 32 - radius || y < 32 + radius || y > TOWN_H - 32 - radius) {
     return true;
   }
-  for (const r of SOLID_RECTS) {
+  for (const r of rects) {
     if (
       x + radius > r.x &&
       x - radius < r.x + r.w &&
@@ -477,21 +627,108 @@ function overlapsAny(x: number, y: number, radius: number): boolean {
   return false;
 }
 
-/** 纯 2D AABB 滑动碰撞（先解 X 轴再解 Y 轴，贴墙顺滑移动） */
+/** 校验某坐标是否严格位于无碰撞可通行空地上 */
+export function isWalkablePoint(
+  x: number,
+  y: number,
+  radius = PLAYER_RADIUS,
+  slots?: readonly Rect[],
+): boolean {
+  return !overlapsRects(x, y, radius, getAllSolidRects(slots));
+}
+
+function clampAxisX(
+  x: number,
+  y: number,
+  dx: number,
+  radius: number,
+  rects: readonly Rect[],
+): number {
+  const minX = 32 + radius;
+  const maxX = TOWN_W - 32 - radius;
+  let targetX = Math.max(minX, Math.min(maxX, x + dx));
+  const EPS = 0.001;
+
+  for (const r of rects) {
+    if (y + radius <= r.y || y - radius >= r.y + r.h) continue;
+    if (dx > 0) {
+      if (x + radius <= r.x + EPS && targetX + radius > r.x) {
+        targetX = Math.min(targetX, r.x - radius);
+      } else if (targetX + radius > r.x && targetX - radius < r.x + r.w) {
+        return x;
+      }
+    } else if (dx < 0) {
+      if (x - radius >= r.x + r.w - EPS && targetX - radius < r.x + r.w) {
+        targetX = Math.max(targetX, r.x + r.w + radius);
+      } else if (targetX + radius > r.x && targetX - radius < r.x + r.w) {
+        return x;
+      }
+    }
+  }
+  return targetX;
+}
+
+function clampAxisY(
+  x: number,
+  y: number,
+  dy: number,
+  radius: number,
+  rects: readonly Rect[],
+): number {
+  const minY = 32 + radius;
+  const maxY = TOWN_H - 32 - radius;
+  let targetY = Math.max(minY, Math.min(maxY, y + dy));
+  const EPS = 0.001;
+
+  for (const r of rects) {
+    if (x + radius <= r.x || x - radius >= r.x + r.w) continue;
+    if (dy > 0) {
+      if (y + radius <= r.y + EPS && targetY + radius > r.y) {
+        targetY = Math.min(targetY, r.y - radius);
+      } else if (targetY + radius > r.y && targetY - radius < r.y + r.h) {
+        return y;
+      }
+    } else if (dy < 0) {
+      if (y - radius >= r.y + r.h - EPS && targetY - radius < r.y + r.h) {
+        targetY = Math.max(targetY, r.y + r.h + radius);
+      } else if (targetY + radius > r.y && targetY - radius < r.y + r.h) {
+        return y;
+      }
+    }
+  }
+  return targetY;
+}
+
+/**
+ * 2D AABB 分步贴墙平滑滑动碰撞求解：
+ * - 支持高速载具移动防穿模（自动按 <= 6px 步长细分）
+ * - 先解 X 轴再解 Y 轴并贴齐墙边，斜向撞墙可顺滑沿边滑动、不卡角、不穿墙
+ */
 export function moveWithCollision(
   x: number,
   y: number,
   dx: number,
   dy: number,
   radius = PLAYER_RADIUS,
+  slots?: readonly Rect[],
 ): { x: number; y: number } {
+  const rects = getAllSolidRects(slots);
+  const dist = Math.hypot(dx, dy);
+  if (dist === 0) return { x, y };
+
+  const steps = Math.max(1, Math.ceil(dist / 6));
+  const stepX = dx / steps;
+  const stepY = dy / steps;
+
   let nx = x;
   let ny = y;
-  if (dx !== 0 && !overlapsAny(x + dx, y, radius)) {
-    nx = x + dx;
-  }
-  if (dy !== 0 && !overlapsAny(nx, y + dy, radius)) {
-    ny = y + dy;
+  for (let i = 0; i < steps; i += 1) {
+    if (stepX !== 0) {
+      nx = clampAxisX(nx, ny, stepX, radius, rects);
+    }
+    if (stepY !== 0) {
+      ny = clampAxisY(nx, ny, stepY, radius, rects);
+    }
   }
   return { x: nx, y: ny };
 }

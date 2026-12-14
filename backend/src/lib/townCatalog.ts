@@ -155,7 +155,7 @@ export const TOWN_BILLBOARD_SLOTS: readonly BillboardSlotDef[] = [
     zone: 'gallery',
     zoneLabel: '美术馆前',
     tier: 'standard',
-    x: 340,
+    x: 316,
     y: 446,
     w: 132,
     h: 74,
@@ -183,7 +183,7 @@ export const TOWN_BILLBOARD_SLOTS: readonly BillboardSlotDef[] = [
     zone: 'gallery',
     zoneLabel: '美术馆前',
     tier: 'standard',
-    x: 740,
+    x: 716,
     y: 446,
     w: 132,
     h: 74,
@@ -356,7 +356,7 @@ export const TOWN_JOBS: readonly TownJobDef[] = [
 
 export const TOWN_JOB_MAP = new Map<string, TownJobDef>(TOWN_JOBS.map((j) => [j.key, j]));
 
-export type CosmeticCategory = 'hat' | 'title' | 'aura' | 'outfit';
+export type CosmeticCategory = 'hat' | 'title' | 'aura' | 'outfit' | 'vehicle';
 
 export interface TownCosmeticDef {
   key: string;
@@ -367,6 +367,12 @@ export interface TownCosmeticDef {
   previewColor: string;
   /** 仅称号类有展示文字 */
   badgeText?: string;
+  /** 仅载具类有移速倍率 */
+  speedMultiplier?: number;
+  /** 仅载具类夜间车灯标记 */
+  hasHeadlight?: boolean;
+  /** 仅载具类移动尾迹粒子风格 */
+  trailKind?: 'dust' | 'sparkle';
 }
 
 export const TOWN_COSMETICS: readonly TownCosmeticDef[] = [
@@ -542,11 +548,84 @@ export const TOWN_COSMETICS: readonly TownCosmeticDef[] = [
     price: 460,
     previewColor: '#1e293b',
   },
+
+  // 街区载具 vehicle（6 款星露谷风像素座驾）
+  {
+    key: 'vehicle_skateboard',
+    category: 'vehicle',
+    name: '街头像素滑板',
+    description: '轻快灵活的枫木复古滑板，新手立刻入手提速 1.35×',
+    price: 80,
+    previewColor: '#f97316',
+    speedMultiplier: 1.35,
+    trailKind: 'dust',
+  },
+  {
+    key: 'vehicle_bicycle',
+    category: 'vehicle',
+    name: '田园复古单车',
+    description: '带藤编车筐的薄荷绿星露谷单车，悠闲兜风 1.55×',
+    price: 180,
+    previewColor: '#22c55e',
+    speedMultiplier: 1.55,
+    trailKind: 'dust',
+  },
+  {
+    key: 'vehicle_scooter',
+    category: 'vehicle',
+    name: '薄荷小电驴',
+    description: '街区通勤神器，夜间自带暖白车灯，提速 1.8×',
+    price: 360,
+    previewColor: '#2dd4bf',
+    speedMultiplier: 1.8,
+    hasHeadlight: true,
+    trailKind: 'dust',
+  },
+  {
+    key: 'vehicle_vespa',
+    category: 'vehicle',
+    name: '经典红色绵羊摩托',
+    description: '意式复古樱桃红踏板摩托，夜间暖光大灯，提速 2.0×',
+    price: 620,
+    previewColor: '#ef4444',
+    speedMultiplier: 2.0,
+    hasHeadlight: true,
+    trailKind: 'dust',
+  },
+  {
+    key: 'vehicle_convertible',
+    category: 'vehicle',
+    name: '复古敞篷老爷车',
+    description: '拉风双座复古敞篷车，夜间双头灯与红尾灯，提速 2.2×',
+    price: 1180,
+    previewColor: '#e11d48',
+    speedMultiplier: 2.2,
+    hasHeadlight: true,
+    trailKind: 'dust',
+  },
+  {
+    key: 'vehicle_broom',
+    category: 'vehicle',
+    name: '星露魔法扫帚',
+    description: '悬浮疾行的星辰魔法扫帚，拖曳金色星尘尾迹，极速 2.25×',
+    price: 1580,
+    previewColor: '#eab308',
+    speedMultiplier: 2.25,
+    trailKind: 'sparkle',
+  },
 ];
 
 export const TOWN_COSMETIC_MAP = new Map<string, TownCosmeticDef>(
   TOWN_COSMETICS.map((c) => [c.key, c]),
 );
+
+/** 根据当前骑乘载具 key 获取服务端权威移速倍率（未骑乘或无效返回 1） */
+export function getVehicleSpeedMultiplier(vehicleKey: string | null | undefined): number {
+  if (!vehicleKey) return 1;
+  const def = TOWN_COSMETIC_MAP.get(vehicleKey);
+  if (!def || def.category !== 'vehicle' || typeof def.speedMultiplier !== 'number') return 1;
+  return def.speedMultiplier;
+}
 
 export interface TownTrackDef {
   id: string;

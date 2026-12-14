@@ -14,6 +14,20 @@ export const FISHING_CATEGORY_LABELS: Record<TownFishingCategory, string> = {
   curio: '奇物',
 };
 
+export type FishingApparelWearSlot = 'footwear' | 'outfit' | 'shawl';
+
+export const FISHING_APPAREL_META: Record<
+  string,
+  { name: string; icon: string; slot: FishingApparelWearSlot; slotLabel: string }
+> = {
+  apparel_straw_sandals: { name: '湿漉漉的草鞋', icon: '🩴', slot: 'footwear', slotLabel: '鞋履' },
+  apparel_faded_boots: { name: '褪色雨靴', icon: '🥾', slot: 'footwear', slotLabel: '鞋履' },
+  apparel_pixel_sneakers: { name: '像素帆布鞋', icon: '👟', slot: 'footwear', slotLabel: '鞋履' },
+  apparel_striped_sweater: { name: '复古条纹毛衣', icon: '🧶', slot: 'outfit', slotLabel: '上装' },
+  apparel_denim_overalls: { name: '怀旧牛仔背带裤', icon: '👖', slot: 'outfit', slotLabel: '整套' },
+  apparel_silk_shawl: { name: '绣花丝绸披肩', icon: '🧣', slot: 'shawl', slotLabel: '披肩' },
+};
+
 export const FISHING_CATEGORY_OPTIONS: ReadonlyArray<{
   key: 'all' | TownFishingCategory;
   label: string;
