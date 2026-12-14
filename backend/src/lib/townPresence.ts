@@ -356,6 +356,18 @@ export class TownPresence {
     this.broadcastAll({ type: 'notice_added', notice });
   }
 
+  /** 向指定在线用户单播钱包余额变动 */
+  notifyWalletUpdated(userId: number, coins: number, delta: number, note: string): void {
+    const client = this.userClients.get(userId);
+    if (!client) return;
+    this.send(client.socket, {
+      type: 'wallet_updated',
+      coins,
+      delta,
+      note,
+    });
+  }
+
   /** 清理定时器和连接 */
   close(): void {
     clearInterval(this.broadcastTimer);

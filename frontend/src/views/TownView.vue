@@ -940,6 +940,24 @@ onMounted(() => {
     onNoticeAdded: (notice) => {
       notices.value = [notice, ...notices.value.filter((n) => n.id !== notice.id)].slice(0, 30);
     },
+    onWalletUpdated: ({ coins, delta, note }) => {
+      if (me.value) {
+        me.value.wallet.coins = coins;
+        if (delta > 0) {
+          me.value.wallet.total_earned += delta;
+        }
+      } else if (isActive()) {
+        void loadMe();
+      }
+      const noteSuffix = note ? `（${note}）` : '';
+      if (delta > 0) {
+        addCoinFloat(`+${delta} 币`, '#fbbf24');
+        toast(`管理员为你发放了 +${delta} 街区币${noteSuffix}`);
+      } else {
+        addCoinFloat(`${delta} 币`, '#f87171');
+        toast(`管理员调整了街区币 ${delta}${noteSuffix}`);
+      }
+    },
     onStatus: (st) => {
       socketStatus.value = st;
     },

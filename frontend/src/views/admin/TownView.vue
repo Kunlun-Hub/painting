@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import {
   api,
   HttpError,
+  type AdminTownLedgerItem,
   type AdminTownOverviewResponse,
+  type AdminTownWalletItem,
   type TownBillboardOrder,
   type TownBillboardSlot,
 } from '@/api/client';
@@ -12,8 +14,31 @@ import { toast } from '@/ui/toast';
 const data = ref<AdminTownOverviewResponse | null>(null);
 const loading = ref(false);
 const error = ref('');
-const activeTab = ref<'pending' | 'slots' | 'notices'>('pending');
+const activeTab = ref<'pending' | 'slots' | 'notices' | 'wallets'>('pending');
 const busyKey = ref<string | null>(null);
+
+// 钱包管理状态
+const wallets = ref<AdminTownWalletItem[]>([]);
+const walletsTotal = ref(0);
+const walletsPage = ref(1);
+const walletsSize = 20;
+const walletsKeyword = ref('');
+const walletsLoading = ref(false);
+const walletsLoaded = ref(false);
+const walletsError = ref('');
+
+// 加/扣币调账弹窗
+const QUICK_AMOUNTS = [100, 500, 1000, 5000, -100, -500] as const;
+const adjustingWallet = ref<AdminTownWalletItem | null>(null);
+const adjustDeltaInput = ref('');
+const adjustNote = ref('');
+const adjustBusy = ref(false);
+
+// 流水弹窗
+const ledgerWallet = ref<AdminTownWalletItem | null>(null);
+const ledgerItems = ref<AdminTownLedgerItem[]>([]);
+const ledgerLoading = ref(false);
+const ledgerError = ref('');
 
 // 驳回申请弹窗
 const rejectingOrder = ref<TownBillboardOrder | null>(null);
@@ -50,6 +75,68 @@ const TIER_LABELS: Record<string, string> = {
   poster: '公园海报',
 };
 
+const USER_STATUS_LABELS: Record<string, string> = {
+  active: '正常',
+  pending: '待审核',
+  rejected: '已拒绝',
+  banned: '已封禁',
+};
+
+const LEDGER_REASON_LABELS: Record<string, string> = {
+  welcome_bonus: '新居民欢迎礼',
+  checkin: '每日打卡',
+  'work:gallery_guide': '打工 · 画廊导览',
+  'work:flyer_runner': '打工 · 派发传单',
+  'work:neon_fixer': '打工 · 霓虹检修',
+  'work:pixel_barista': '打工 · 像素咖啡',
+  shop_buy: '装扮商店购买',
+  billboard_apply: '认领广告位',
+  billboard_refund: '广告驳回退币',
+  jukebox: '点歌台点播',
+  admin_adjust: '管理员调账',
+};
+
+const adjustValidation = computed(() => {
+  const target = adjustingWallet.value;
+  if (!target) {
+    return {
+      valid: false,
+      delta: null as number | null,
+      nextCoins: null as number | null,
+      error: '',
+    };
+  }
+  const raw = adjustDeltaInput.value.trim();
+  if (!raw) {
+    return { valid: false, delta: null, nextCoins: null, error: '' };
+  }
+  if (!/^[+-]?\d+$/.test(raw)) {
+    return { valid: false, delta: null, nextCoins: null, error: '请输入非零整数（支持正负号）' };
+  }
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num === 0) {
+    return { valid: false, delta: null, nextCoins: null, error: '变动金额不能为 0' };
+  }
+  if (num < -1_000_000 || num > 1_000_000) {
+    return {
+      valid: false,
+      delta: num,
+      nextCoins: target.coins + num,
+      error: '单次调账范围需在 -1,000,000 至 +1,000,000 之间',
+    };
+  }
+  const nextCoins = target.coins + num;
+  if (nextCoins < 0) {
+    return {
+      valid: false,
+      delta: num,
+      nextCoins,
+      error: `调整后余额不能低于 0（当前最多可扣 -${target.coins} 币）`,
+    };
+  }
+  return { valid: true, delta: num, nextCoins, error: '' };
+});
+
 async function load(): Promise<void> {
   loading.value = true;
   error.value = '';
@@ -60,6 +147,150 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+async function loadWallets(): Promise<void> {
+  walletsLoading.value = true;
+  walletsError.value = '';
+  try {
+    const res = await api.admin.town.wallets({
+      q: walletsKeyword.value.trim() || undefined,
+      page: walletsPage.value,
+      size: walletsSize,
+    });
+    wallets.value = res.items;
+    walletsTotal.value = res.total;
+    walletsLoaded.value = true;
+  } catch (err) {
+    walletsError.value = err instanceof HttpError ? err.message : '加载钱包列表失败';
+  } finally {
+    walletsLoading.value = false;
+  }
+}
+
+async function refreshCurrent(): Promise<void> {
+  if (activeTab.value === 'wallets') {
+    await Promise.all([load(), loadWallets()]);
+  } else {
+    await load();
+  }
+}
+
+function selectTab(tab: 'pending' | 'slots' | 'notices' | 'wallets'): void {
+  activeTab.value = tab;
+  if (tab === 'wallets' && !walletsLoaded.value) {
+    void loadWallets();
+  }
+}
+
+function searchWallets(): void {
+  walletsPage.value = 1;
+  void loadWallets();
+}
+
+function clearWalletSearch(): void {
+  walletsKeyword.value = '';
+  walletsPage.value = 1;
+  void loadWallets();
+}
+
+function prevWalletsPage(): void {
+  if (walletsPage.value > 1) {
+    walletsPage.value -= 1;
+    void loadWallets();
+  }
+}
+
+function nextWalletsPage(): void {
+  if (walletsPage.value * walletsSize < walletsTotal.value) {
+    walletsPage.value += 1;
+    void loadWallets();
+  }
+}
+
+function openAdjust(wallet: AdminTownWalletItem): void {
+  adjustingWallet.value = wallet;
+  adjustDeltaInput.value = '';
+  adjustNote.value = '';
+}
+
+function pickQuickAmount(amount: number): void {
+  adjustDeltaInput.value = amount > 0 ? `+${amount}` : String(amount);
+}
+
+async function submitAdjust(): Promise<void> {
+  const target = adjustingWallet.value;
+  if (!target || adjustBusy.value) return;
+  const check = adjustValidation.value;
+  if (!check.valid || check.delta === null) {
+    if (check.error) toast(check.error);
+    return;
+  }
+
+  adjustBusy.value = true;
+  try {
+    const res = await api.admin.town.adjustWallet(target.user_id, {
+      delta: check.delta,
+      note: adjustNote.value.trim() || undefined,
+    });
+    const actionText =
+      res.delta > 0 ? `发放 +${res.delta}` : `扣除 ${Math.abs(res.delta)}`;
+    toast(`已为「${target.nickname}」${actionText} 街区币，当前余额 ${res.coins} 币`);
+    adjustingWallet.value = null;
+    await loadWallets();
+    if (ledgerWallet.value?.user_id === target.user_id) {
+      await loadLedger(target.user_id);
+    }
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '调账失败');
+  } finally {
+    adjustBusy.value = false;
+  }
+}
+
+async function loadLedger(userId: number): Promise<void> {
+  ledgerLoading.value = true;
+  ledgerError.value = '';
+  try {
+    const res = await api.admin.town.walletLedger(userId, 50);
+    ledgerWallet.value = res.wallet;
+    ledgerItems.value = res.items;
+  } catch (err) {
+    ledgerError.value = err instanceof HttpError ? err.message : '加载收支流水失败';
+  } finally {
+    ledgerLoading.value = false;
+  }
+}
+
+function openLedger(wallet: AdminTownWalletItem): void {
+  ledgerWallet.value = wallet;
+  ledgerItems.value = [];
+  void loadLedger(wallet.user_id);
+}
+
+function closeLedger(): void {
+  ledgerWallet.value = null;
+  ledgerItems.value = [];
+  ledgerError.value = '';
+}
+
+function formatLedgerReason(reason: string): string {
+  return LEDGER_REASON_LABELS[reason] ?? reason;
+}
+
+function formatLedgerRef(item: AdminTownLedgerItem): string {
+  if (!item.ref_id) return '';
+  if (item.reason === 'admin_adjust' && item.ref_id.startsWith('admin:')) {
+    const rest = item.ref_id.slice('admin:'.length);
+    const sep = rest.indexOf(' | ');
+    if (sep >= 0) {
+      const adminId = rest.slice(0, sep);
+      const note = rest.slice(sep + 3);
+      return `管理员 #${adminId} · ${note}`;
+    }
+    return `管理员 #${rest}`;
+  }
+  return item.ref_id;
 }
 
 async function approveOrder(order: TownBillboardOrder): Promise<void> {
@@ -204,11 +435,11 @@ onMounted(load);
       <div>
         <span class="eyebrow">管理后台</span>
         <h1>2D 像素街区管理</h1>
-        <p class="sub">审核用户认领广告、管理员直投商业/官方广告牌、清理社区公告便签</p>
+        <p class="sub">审核用户认领广告、管理员直投商业/官方广告牌、管理街区钱包与社区公告便签</p>
       </div>
       <div class="side">
         <RouterLink to="/town" class="btn btn-sm">前往街区 ↗</RouterLink>
-        <button class="btn btn-sm" :disabled="loading" @click="load">刷新</button>
+        <button class="btn btn-sm" :disabled="loading || walletsLoading" @click="refreshCurrent">刷新</button>
       </div>
     </header>
 
@@ -247,23 +478,30 @@ onMounted(load);
       <button
         class="btn btn-sm"
         :class="{ 'btn-primary': activeTab === 'pending' }"
-        @click="activeTab = 'pending'"
+        @click="selectTab('pending')"
       >
         待审核认领 ({{ data?.pendingOrders.length ?? 0 }})
       </button>
       <button
         class="btn btn-sm"
         :class="{ 'btn-primary': activeTab === 'slots' }"
-        @click="activeTab = 'slots'"
+        @click="selectTab('slots')"
       >
         广告位管理 ({{ data?.slots.length ?? 18 }})
       </button>
       <button
         class="btn btn-sm"
         :class="{ 'btn-primary': activeTab === 'notices' }"
-        @click="activeTab = 'notices'"
+        @click="selectTab('notices')"
       >
         公告板管理 ({{ data?.notices.length ?? 0 }})
+      </button>
+      <button
+        class="btn btn-sm"
+        :class="{ 'btn-primary': activeTab === 'wallets' }"
+        @click="selectTab('wallets')"
+      >
+        钱包管理{{ walletsLoaded ? ` (${walletsTotal})` : '' }}
       </button>
     </div>
 
@@ -393,6 +631,266 @@ onMounted(load);
         </table>
       </div>
     </template>
+
+    <!-- Tab 4: 钱包管理 -->
+    <template v-if="activeTab === 'wallets'">
+      <div class="toolbar">
+        <input
+          v-model="walletsKeyword"
+          type="search"
+          class="wallet-search-input"
+          placeholder="搜索昵称、邮箱或用户 ID"
+          @keyup.enter="searchWallets"
+        />
+        <button class="btn btn-sm btn-primary" :disabled="walletsLoading" @click="searchWallets">
+          搜索
+        </button>
+        <button
+          v-if="walletsKeyword"
+          class="btn btn-sm"
+          :disabled="walletsLoading"
+          @click="clearWalletSearch"
+        >
+          清空
+        </button>
+        <button class="btn btn-sm" :disabled="walletsLoading" @click="loadWallets">刷新</button>
+      </div>
+
+      <div v-if="walletsError" class="alert error">{{ walletsError }}</div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>昵称</th>
+              <th>邮箱</th>
+              <th>账号状态</th>
+              <th>当前街区币</th>
+              <th>累计获得</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="walletsLoading && wallets.length === 0">
+              <td colspan="6" class="empty">加载钱包列表中…</td>
+            </tr>
+            <tr v-else-if="wallets.length === 0">
+              <td colspan="6" class="empty">没有匹配的用户钱包</td>
+            </tr>
+            <tr v-for="w in wallets" :key="w.user_id">
+              <td>
+                <div class="wallet-user-cell">
+                  <strong>{{ w.nickname }}</strong>
+                  <span v-if="w.role === 'admin'" class="wallet-badge-role">管理员</span>
+                </div>
+                <div class="sub-code">#{{ w.user_id }}</div>
+              </td>
+              <td>{{ w.email }}</td>
+              <td>
+                <span class="pill" :class="w.status">
+                  {{ USER_STATUS_LABELS[w.status] ?? w.status }}
+                </span>
+              </td>
+              <td>
+                <div class="wallet-coins-cell">
+                  <strong v-if="w.wallet_initialized" class="wallet-coins-num">{{ w.coins }} 币</strong>
+                  <span v-else class="wallet-default-badge">
+                    {{ w.coins }}（默认）
+                  </span>
+                </div>
+              </td>
+              <td class="wallet-num">{{ w.total_earned }} 币</td>
+              <td>
+                <div class="row-actions">
+                  <button class="btn btn-sm btn-primary" @click="openAdjust(w)">加/扣币</button>
+                  <button class="btn btn-sm" @click="openLedger(w)">流水</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pager">
+        <button
+          class="btn btn-sm"
+          :disabled="walletsPage <= 1 || walletsLoading"
+          @click="prevWalletsPage"
+        >
+          上一页
+        </button>
+        <span>
+          第 {{ walletsPage }} 页 / 共 {{ Math.max(1, Math.ceil(walletsTotal / walletsSize)) }} 页（{{ walletsTotal }} 人）
+        </span>
+        <button
+          class="btn btn-sm"
+          :disabled="walletsPage * walletsSize >= walletsTotal || walletsLoading"
+          @click="nextWalletsPage"
+        >
+          下一页
+        </button>
+      </div>
+    </template>
+
+    <!-- 流水弹窗 -->
+    <div v-if="ledgerWallet" class="modal-mask" @click.self="closeLedger">
+      <div class="modal-box ledger-modal">
+        <div class="modal-head-row">
+          <div>
+            <h3>钱包收支流水：{{ ledgerWallet.nickname }}</h3>
+            <p class="muted-line">
+              #{{ ledgerWallet.user_id }} · {{ ledgerWallet.email }} · 当前余额
+              <strong>{{ ledgerWallet.coins }} 币</strong>
+              <span v-if="!ledgerWallet.wallet_initialized">（默认初始）</span>
+              · 累计获得 {{ ledgerWallet.total_earned }} 币
+            </p>
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-sm btn-primary" @click="openAdjust(ledgerWallet)">加/扣币</button>
+            <button class="btn btn-sm" @click="closeLedger">关闭</button>
+          </div>
+        </div>
+
+        <div v-if="ledgerError" class="alert error" style="margin-top: 10px">{{ ledgerError }}</div>
+        <div v-else-if="ledgerLoading" class="empty">加载流水中…</div>
+        <div v-else class="table-wrap ledger-table-wrap">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>变动额</th>
+                <th>变动后余额</th>
+                <th>原因与备注</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="ledgerItems.length === 0">
+                <td colspan="4" class="empty">暂无收支记录（该用户尚未进入过街区或未发生交易）</td>
+              </tr>
+              <tr v-for="item in ledgerItems" :key="item.id">
+                <td>{{ fmt(item.created_at) }}</td>
+                <td>
+                  <span
+                    class="ledger-delta"
+                    :class="item.delta >= 0 ? 'pos' : 'neg'"
+                  >
+                    {{ item.delta > 0 ? `+${item.delta}` : item.delta }}
+                  </span>
+                </td>
+                <td class="wallet-num">{{ item.balance_after }} 币</td>
+                <td class="ledger-reason-cell">
+                  <span class="ledger-reason-tag">{{ formatLedgerReason(item.reason) }}</span>
+                  <span v-if="formatLedgerRef(item)" class="ledger-ref-text">
+                    {{ formatLedgerRef(item) }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 加/扣币调账弹窗 -->
+    <div v-if="adjustingWallet" class="modal-mask modal-top" @click.self="adjustingWallet = null">
+      <div class="modal-box">
+        <h3>街区币调账：{{ adjustingWallet.nickname }}</h3>
+        <div class="adjust-user-summary">
+          <div>
+            <div class="adjust-user-name">
+              {{ adjustingWallet.nickname }}
+              <span class="sub-code">#{{ adjustingWallet.user_id }}</span>
+            </div>
+            <div class="muted-line">{{ adjustingWallet.email }}</div>
+          </div>
+          <div class="adjust-balance-box">
+            <span class="muted-line">当前余额</span>
+            <strong class="wallet-coins-num">{{ adjustingWallet.coins }} 币</strong>
+            <span v-if="!adjustingWallet.wallet_initialized" class="wallet-default-badge">
+              默认初始
+            </span>
+          </div>
+        </div>
+
+        <form class="form-grid" @submit.prevent="submitAdjust">
+          <div class="field-row">
+            <label>快捷金额</label>
+            <div class="quick-amount-grid">
+              <button
+                v-for="amt in QUICK_AMOUNTS"
+                :key="amt"
+                type="button"
+                class="btn btn-sm quick-amt-btn"
+                :class="{
+                  'btn-primary': adjustValidation.delta === amt,
+                  'quick-neg': amt < 0 && adjustValidation.delta !== amt,
+                }"
+                @click="pickQuickAmount(amt)"
+              >
+                {{ amt > 0 ? `+${amt}` : amt }}
+              </button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <label>自定义变动金额（正数加币，负数扣币）</label>
+            <input
+              v-model="adjustDeltaInput"
+              type="text"
+              inputmode="numeric"
+              class="admin-input"
+              placeholder="例如：+500 或 -100"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field-row">
+            <label>原因备注（可选，最多 120 字，写入流水与审计日志）</label>
+            <input
+              v-model="adjustNote"
+              type="text"
+              class="admin-input"
+              maxlength="120"
+              placeholder="活动奖励 / 商业赞助 / 客服补发"
+            />
+          </div>
+
+          <div
+            class="adjust-preview"
+            :class="{
+              invalid: adjustValidation.nextCoins !== null && adjustValidation.nextCoins < 0,
+              positive: adjustValidation.valid && (adjustValidation.delta ?? 0) > 0,
+              negative: adjustValidation.valid && (adjustValidation.delta ?? 0) < 0,
+            }"
+          >
+            <div class="adjust-preview-row">
+              <span>调整后余额预览</span>
+              <strong v-if="adjustValidation.nextCoins !== null" class="wallet-num">
+                {{ adjustingWallet.coins }}
+                {{ (adjustValidation.delta ?? 0) >= 0 ? '+' : '' }}{{ adjustValidation.delta }}
+                → {{ adjustValidation.nextCoins }} 币
+              </strong>
+              <span v-else class="muted-line">请输入或选择调账金额</span>
+            </div>
+            <p v-if="adjustValidation.error" class="adjust-preview-error">
+              {{ adjustValidation.error }}
+            </p>
+          </div>
+
+          <div class="modal-foot">
+            <button type="button" class="btn btn-sm" @click="adjustingWallet = null">取消</button>
+            <button
+              type="submit"
+              class="btn btn-sm"
+              :class="(adjustValidation.delta ?? 0) < 0 ? 'btn-danger' : 'btn-primary'"
+              :disabled="!adjustValidation.valid || adjustBusy"
+            >
+              {{ adjustBusy ? '提交中…' : '确认调账' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <!-- 驳回弹窗 -->
     <div v-if="rejectingOrder" class="modal-mask" @click.self="rejectingOrder = null">
@@ -586,6 +1084,10 @@ onMounted(load);
   padding: 16px;
 }
 
+.modal-mask.modal-top {
+  z-index: 100;
+}
+
 .modal-box {
   width: 100%;
   max-width: 460px;
@@ -599,6 +1101,183 @@ onMounted(load);
 
 .modal-box.wide {
   max-width: 560px;
+}
+
+.modal-box.ledger-modal {
+  max-width: 720px;
+}
+
+.modal-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wallet-search-input {
+  min-width: 240px;
+  flex: 1;
+  max-width: 340px;
+}
+
+.wallet-user-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wallet-badge-role {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.wallet-coins-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wallet-coins-num,
+.wallet-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.wallet-coins-num {
+  color: var(--gold-hi);
+}
+
+.wallet-default-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--chip-bg);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+.adjust-user-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.adjust-user-name {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.adjust-balance-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.quick-amount-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.quick-amt-btn {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-amt-btn.quick-neg {
+  color: var(--danger-fg);
+  border-color: rgba(222, 107, 90, 0.35);
+}
+
+.adjust-preview {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  font-size: 13px;
+}
+
+.adjust-preview.positive {
+  border-color: rgba(87, 192, 139, 0.4);
+}
+
+.adjust-preview.negative {
+  border-color: rgba(217, 164, 79, 0.45);
+}
+
+.adjust-preview.invalid {
+  border-color: rgba(222, 107, 90, 0.55);
+  background: rgba(222, 107, 90, 0.1);
+}
+
+.adjust-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adjust-preview.invalid .adjust-preview-row strong {
+  color: var(--danger-fg);
+}
+
+.adjust-preview-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--danger-fg);
+}
+
+.ledger-table-wrap {
+  margin-top: 12px;
+}
+
+.ledger-table {
+  min-width: 520px;
+}
+
+.ledger-delta {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger-delta.pos {
+  color: var(--ok-fg);
+}
+
+.ledger-delta.neg {
+  color: var(--danger-fg);
+}
+
+.ledger-reason-cell {
+  white-space: normal;
+  min-width: 180px;
+}
+
+.ledger-reason-tag {
+  display: inline-block;
+  margin-right: 6px;
+  font-weight: 500;
+}
+
+.ledger-ref-text {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .field-row {
