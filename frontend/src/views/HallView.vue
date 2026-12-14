@@ -15,8 +15,11 @@ import {
   detectHallQuality,
   HALL_QUALITY_LABELS,
   isHallQuality,
+  loadFpsCap,
   loadHallQuality,
+  saveFpsCap,
   saveHallQuality,
+  type FpsCap,
   type HallQuality,
 } from '@/hall/engine/quality';
 import { createHallPresence, type HallPresenceClient, type HallPresenceStatus } from '@/hall/net/presence';
@@ -82,9 +85,10 @@ function urlQuality(): HallQuality | null {
   return isHallQuality(value) ? value : null;
 }
 const quality = ref<HallQuality>(urlQuality() ?? loadHallQuality() ?? detectHallQuality());
-/** 没有手动选择过时，进入后提示一次自动匹配结果 */
+/** 没有手动选择过时，进入后提示一次自动匹配结果，并允许帧率过低时自动降档 */
 const qualityAuto = ref(!urlQuality() && !loadHallQuality());
 const qualityToastShown = ref(false);
+const fpsCap = ref<FpsCap>(loadFpsCap());
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const canvasKey = ref(0);
@@ -238,6 +242,14 @@ function changeQuality(next: HallQuality): void {
   toast(`画质已切换为「${HALL_QUALITY_LABELS[next]}」`);
 }
 
+function toggleFpsCap(): void {
+  const next: FpsCap = fpsCap.value === 30 ? 0 : 30;
+  fpsCap.value = next;
+  scene?.setFpsCap(next);
+  saveFpsCap(next);
+  toast(next === 30 ? '已开启 30fps 省电模式' : '已关闭 30fps 帧率限制');
+}
+
 async function fetchWorks(options?: { page?: number; sort?: 'latest' | 'hot' }): Promise<void> {
   if (mode.value === 'visit') {
     let owner: { id: number; nickname: string };
@@ -283,6 +295,7 @@ async function fetchWorks(options?: { page?: number; sort?: 'latest' | 'hot' }):
         author,
         status: item.status,
         likeCount: undefined,
+        updatedAt: item.updated_at,
       }));
     total.value = works.value.length;
     page.value = 1;
@@ -299,6 +312,7 @@ async function fetchWorks(options?: { page?: number; sort?: 'latest' | 'hot' }):
     authorId: item.user_id,
     hallPublic: item.hall_public === 1,
     likeCount: item.like_count,
+    updatedAt: item.created_at,
   }));
   total.value = res.total;
 }
@@ -455,6 +469,8 @@ async function boot(): Promise<void> {
       canvas,
       blueprint: currentBlueprint,
       quality: quality.value,
+      autoQuality: qualityAuto.value,
+      fpsCap: fpsCap.value,
       signs:
         mode.value === 'mine'
           ? { prev: ['返回大厅', '公共展厅'] }
@@ -473,8 +489,10 @@ async function boot(): Promise<void> {
     scene = created;
     unsubscribe = created.on(onSceneEvent);
     created.setArtworks(works.value);
-    // 加载期间用户可能已经切换档位，以最新选择为准
-    created.setQuality(quality.value);
+    // 加载期间用户可能已经手动切换了画质或帧率上限，仅在变化时同步，避免误关自动降档
+    if (created.getQuality() !== quality.value) created.setQuality(quality.value);
+    if (created.getFpsCap() !== fpsCap.value) created.setFpsCap(fpsCap.value);
+    created.setOverlayOpen(Boolean(activeArtwork.value || inviteOpen.value || activeRing.value));
     ready.value = true;
     startPresence();
     if (qualityAuto.value && !qualityToastShown.value) {
@@ -498,6 +516,11 @@ function onSceneEvent(event: HallEvent): void {
   } else if (event.type === 'pointerlock') {
     locked.value = event.locked;
     if (event.locked) hasEntered.value = true;
+  } else if (event.type === 'quality') {
+    quality.value = event.quality;
+    if (event.auto) {
+      toast(`帧率偏低，已自动切换为「${qualityLabels[event.quality]}」画质`);
+    }
   } else if (event.type === 'activate') {
     if (event.focus.kind === 'artwork') {
       openArtwork(event.focus.artwork);
@@ -738,6 +761,13 @@ function leave(): void {
 }
 
 watch(
+  () => Boolean(activeArtwork.value || inviteOpen.value || activeRing.value),
+  (open) => {
+    scene?.setOverlayOpen(open);
+  },
+);
+
+watch(
   () => [route.name, String(route.params.userId ?? ''), route.hash] as const,
   ([name]) => {
     if (
@@ -762,7 +792,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="hall-view">
+  <div class="hall-view" :data-quality="quality">
     <canvas
       :key="canvasKey"
       ref="canvasRef"
@@ -803,7 +833,7 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" :class="{ on: sort === 'hot' }" @click="changeSort('hot')">最热</button>
         </div>
-        <div class="hall-seg hall-seg-mini hall-quality" role="group" aria-label="画质">
+        <div class="hall-seg hall-seg-mini hall-quality" role="group" aria-label="画质与节能">
           <span class="hall-quality-label">画质</span>
           <button
             v-for="level in QUALITY_LEVELS"
@@ -814,6 +844,17 @@ onBeforeUnmount(() => {
             @click="changeQuality(level)"
           >
             {{ qualityLabels[level] }}
+          </button>
+          <span class="hall-quality-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="hall-fps-btn"
+            :class="{ on: fpsCap === 30 }"
+            :aria-pressed="fpsCap === 30"
+            title="开启/关闭 30fps 省电模式，降低笔记本发热与风扇噪音"
+            @click="toggleFpsCap"
+          >
+            30fps
           </button>
         </div>
         <button v-if="mode === 'mine'" class="hall-invite-btn" type="button" @click="openInvite">

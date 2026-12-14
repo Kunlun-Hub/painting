@@ -50,7 +50,10 @@ const title = ref('未命名作品');
 const saving = ref(false);
 const lastSavedAt = ref<number | null>(null);
 let saveTimer: ReturnType<typeof setInterval> | null = null;
+let deferredAutoSave = false;
 let rafId = 0;
+let paintScheduled = false;
+let cachedCanvasRect: DOMRect | null = null;
 
 // 面板分页
 // 移动端属性抽屉
@@ -252,10 +255,25 @@ function onWindowBlur(): void {
   isPanning.value = false;
 }
 
+function invalidateCanvasRect(): void {
+  cachedCanvasRect = null;
+}
+
+function getCanvasRect(canvas: HTMLCanvasElement): DOMRect {
+  if (!cachedCanvasRect) {
+    cachedCanvasRect = canvas.getBoundingClientRect();
+  }
+  return cachedCanvasRect;
+}
+
 function onResize(): void {
+  invalidateCanvasRect();
   viewportTick.value += 1;
   // 视口尺寸变化后重新裁剪平移范围
-  requestAnimationFrame(() => clampPan());
+  requestAnimationFrame(() => {
+    clampPan();
+    invalidateCanvasRect();
+  });
 }
 onMounted(() => {
   window.addEventListener('resize', onResize);
@@ -275,8 +293,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', onWindowBlur);
 });
 
-// 文档尺寸变化（切换比例/裁剪）后，重新约束平移
-watch(canvasFitWidth, () => {
+// 文档尺寸、缩放或平移变化后，重新约束平移并刷新缓存的画布矩形
+watch([canvasFitWidth, zoom, () => pan.x, () => pan.y], () => {
+  invalidateCanvasRect();
   void nextTick(clampPan);
 });
 
@@ -323,7 +342,7 @@ function updateBrushCursor(event: PointerEvent): void {
     return;
   }
   const canvas = event.currentTarget as HTMLCanvasElement;
-  const rect = canvas.getBoundingClientRect();
+  const rect = getCanvasRect(canvas);
   // 画布外层有 scale(zoom)，这里换算回未缩放的局部坐标
   const layoutW = rect.width / zoom.value;
   const layoutH = rect.height / zoom.value;
@@ -338,6 +357,11 @@ function updateBrushCursor(event: PointerEvent): void {
   cursor.x = x;
   cursor.y = y;
   cursor.visible = true;
+}
+
+function onCanvasPointerEnter(event: PointerEvent): void {
+  cachedCanvasRect = (event.currentTarget as HTMLCanvasElement).getBoundingClientRect();
+  updateBrushCursor(event);
 }
 
 function hideBrushCursor(): void {
@@ -386,34 +410,48 @@ function syncCanvases(): void {
   const brushCtx = brush.getContext('2d')!;
   const textCtx = text.getContext('2d')!;
 
-  const paint = () => {
+  const paintOnce = () => {
+    paintScheduled = false;
+    rafId = 0;
     const w = editor.doc.width;
     const h = editor.doc.height;
 
-    // 显示层尺寸跟随画布尺寸
     if (brush.width !== w || brush.height !== h) {
       brush.width = w;
       brush.height = h;
+      invalidateCanvasRect();
     }
     if (text.width !== w || text.height !== h) {
       text.width = w;
       text.height = h;
     }
 
-    // 底层画布：按图层顺序绘制「图片层 + 笔迹层」（不含文字）
-    brushCtx.clearRect(0, 0, w, h);
+    // 底层画布：背景 + 除文字层外的所有图层（按需单帧合成，静止时 0 RAF 空转）
+    editor.paintBackground(brushCtx);
     editor.paintLayersBelowText(brushCtx);
 
-    // 顶层画布：文字层（可选，保留独立画布便于交互）
+    // 顶层画布：复用离屏 textCanvas
     textCtx.clearRect(0, 0, w, h);
     editor.paintTextLayer(textCtx);
-
-    rafId = requestAnimationFrame(paint);
   };
 
+  const schedulePaint = () => {
+    if (paintScheduled) return;
+    paintScheduled = true;
+    rafId = requestAnimationFrame(paintOnce);
+  };
+
+  const unsub = editor.onRenderDirty(schedulePaint);
   editor.renderAll();
-  paint();
-  editor.onCleanup(() => cancelAnimationFrame(rafId));
+  paintOnce();
+  editor.onCleanup(() => {
+    unsub();
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    paintScheduled = false;
+  });
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -432,6 +470,10 @@ function onPointerMove(event: PointerEvent): void {
 
 function onPointerUp(): void {
   editor.pointerUp();
+  if (deferredAutoSave && !editor.isDrawing()) {
+    deferredAutoSave = false;
+    if (editor.dirty.value && authState.user) void saveDraft(true);
+  }
 }
 
 /** 文字层上的指针事件：主要负责选中与拖拽 */
@@ -545,17 +587,21 @@ async function onFilePicked(event: Event): Promise<void> {
   reader.readAsDataURL(file);
 }
 
-// 保存
+// 保存（异步 toBlob 编码，避免自动保存冻结主线程）
 async function saveDraft(silent = false): Promise<number | null> {
   if (saving.value) return artworkId.value;
   saving.value = true;
   try {
+    const [image_base64, zoo_image_base64] = await Promise.all([
+      editor.exportPngAsync(),
+      editor.exportZooPngAsync(),
+    ]);
     const payload = {
       title: title.value.trim() || '未命名作品',
       canvas_json: editor.serialize(),
-      image_base64: editor.exportPng(),
+      image_base64,
       // 透明底图专供抽象动物园；编辑后重新保存会一并更新
-      zoo_image_base64: editor.exportZooPng(),
+      zoo_image_base64,
     };
     if (artworkId.value == null) {
       const res = await api.createArtwork(payload);
@@ -665,7 +711,13 @@ onMounted(async () => {
   }
   syncCustomSize();
   saveTimer = setInterval(() => {
-    if (editor.dirty.value && authState.user) void saveDraft(true);
+    if (!editor.dirty.value || !authState.user) return;
+    // 落笔绘制中顺延至 pointerUp 后执行，避免打断连贯手绘
+    if (editor.isDrawing()) {
+      deferredAutoSave = true;
+      return;
+    }
+    void saveDraft(true);
   }, 30_000);
   window.addEventListener('beforeunload', handleBeforeUnload);
 });
@@ -775,6 +827,7 @@ watch(title, () => {
               <canvas
                 ref="brushEl"
                 class="layer"
+                @pointerenter="onCanvasPointerEnter"
                 @pointerdown="onPointerDown"
                 @pointermove="onPointerMove"
                 @pointerup="onPointerUp"
@@ -791,6 +844,7 @@ watch(title, () => {
                   active: editor.editor.tool === 'text' || editor.editor.tool === 'move',
                   moving: editor.editor.tool === 'move',
                 }"
+                @pointerenter="onCanvasPointerEnter"
                 @pointerdown="onTextPointerDown"
                 @pointermove="onTextPointerMove"
                 @pointerup="onPointerUp"
@@ -807,7 +861,7 @@ watch(title, () => {
                 <span class="g v center"></span>
                 <span class="g h center-h"></span>
               </div>
-              <!-- 笔触大小提示圈（跟随指针） -->
+              <!-- 笔触大小提示圈（transform: translate3d 合成器定位） -->
               <span
                 v-if="cursor.visible"
                 class="brush-cursor"
@@ -816,8 +870,7 @@ watch(title, () => {
                   square: editor.editor.tool !== 'eraser' && editor.editor.brushStyle === 'square',
                 }"
                 :style="{
-                  left: `${cursor.x}px`,
-                  top: `${cursor.y}px`,
+                  transform: `translate3d(${(cursor.x - cursor.size / 2).toFixed(1)}px, ${(cursor.y - cursor.size / 2).toFixed(1)}px, 0)`,
                   width: `${cursor.size}px`,
                   height: `${cursor.size}px`,
                 }"

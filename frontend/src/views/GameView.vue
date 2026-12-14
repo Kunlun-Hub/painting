@@ -17,7 +17,17 @@ import {
   type ArenaScene,
 } from '@/hall/game/arena';
 import { ITEM_HINTS, ITEM_NAMES, type GameItem } from '@/hall/game/colors';
-import { detectHallQuality, loadHallQuality } from '@/hall/engine/quality';
+import {
+  detectHallQuality,
+  HALL_QUALITY_LABELS,
+  isHallQuality,
+  loadFpsCap,
+  loadHallQuality,
+  saveFpsCap,
+  saveHallQuality,
+  type FpsCap,
+  type HallQuality,
+} from '@/hall/engine/quality';
 import { isGamePath, isHallPath, previousPath } from '@/hall/nav';
 import {
   createGameSocket,
@@ -34,6 +44,17 @@ import {
 
 const route = useRoute();
 const router = useRouter();
+
+// ---------- 画质与 30fps 省电 ----------
+const QUALITY_LEVELS: HallQuality[] = ['high', 'medium', 'low'];
+const qualityLabels = HALL_QUALITY_LABELS;
+function urlQuality(): HallQuality | null {
+  const value = new URLSearchParams(window.location.search).get('quality');
+  return isHallQuality(value) ? value : null;
+}
+const quality = ref<HallQuality>(urlQuality() ?? loadHallQuality() ?? detectHallQuality());
+const qualityAuto = ref(!urlQuality() && !loadHallQuality());
+const fpsCap = ref<FpsCap>(loadFpsCap());
 
 const roomId = computed(() => String(route.params.roomId ?? '').trim().toUpperCase());
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -77,6 +98,7 @@ const nowTick = ref(Date.now());
 let scene: ArenaScene | null = null;
 let socket: GameSocketClient | null = null;
 let unsubscribeLock: (() => void) | null = null;
+let unsubscribeQuality: (() => void) | null = null;
 let noticeTimer = 0;
 let clockTimer = 0;
 let bootToken = 0;
@@ -194,6 +216,23 @@ function showNotice(message: string): void {
     noticeText.value = '';
     noticeTimer = 0;
   }, 2600);
+}
+
+function changeQuality(next: HallQuality): void {
+  if (quality.value === next) return;
+  quality.value = next;
+  qualityAuto.value = false;
+  scene?.setQuality(next);
+  saveHallQuality(next);
+  showNotice(`画质已切换为「${qualityLabels[next]}」`);
+}
+
+function toggleFpsCap(): void {
+  const next: FpsCap = fpsCap.value === 30 ? 0 : 30;
+  fpsCap.value = next;
+  scene?.setFpsCap(next);
+  saveFpsCap(next);
+  showNotice(next === 30 ? '已开启 30fps 省电模式' : '已关闭 30fps 帧率限制');
 }
 
 function describeError(err: unknown): string {
@@ -559,6 +598,8 @@ function teardown(): void {
   socket = null;
   unsubscribeLock?.();
   unsubscribeLock = null;
+  unsubscribeQuality?.();
+  unsubscribeQuality = null;
   scene?.destroy();
   scene = null;
 }
@@ -601,7 +642,9 @@ async function boot(): Promise<void> {
       canvas,
       game: resolved.room.game,
       layers: resolved.room.layers,
-      quality: loadHallQuality() ?? detectHallQuality(),
+      quality: quality.value,
+      autoQuality: qualityAuto.value,
+      fpsCap: fpsCap.value,
       onProgress: (value) => {
         if (token === bootToken) progress.value = value;
       },
@@ -611,9 +654,15 @@ async function boot(): Promise<void> {
       return;
     }
     scene = created;
+    if (created.getQuality() !== quality.value) created.setQuality(quality.value);
+    if (created.getFpsCap() !== fpsCap.value) created.setFpsCap(fpsCap.value);
     created.setFrozen(true);
     unsubscribeLock = created.onLockChange((value) => {
       locked.value = value;
+    });
+    unsubscribeQuality = created.onQualityChange((next, auto) => {
+      quality.value = next;
+      if (auto) showNotice(`帧率偏低，已自动切换为「${qualityLabels[next]}」画质`);
     });
     if (resolved.room.phase === 'waiting' || resolved.room.phase === 'countdown') {
       placeWaiting(resolved.room);
@@ -657,6 +706,36 @@ const socketLabel = computed(() => {
   return '重连中…';
 });
 
+// 仅在倒计时、结算或存在限时道具效果时按 250ms 驱动时钟，等待期停表零空转
+const needsClockTick = computed(() => {
+  if (phase.value === 'countdown' || phase.value === 'results') return true;
+  const maxEffectUntil = Math.max(
+    shieldUntil.value,
+    invisibleUntil.value,
+    blindUntil.value,
+    freezeUntil.value,
+  );
+  return maxEffectUntil > nowTick.value;
+});
+
+function syncClockTimer(active: boolean): void {
+  if (active) {
+    nowTick.value = Date.now();
+    if (!clockTimer) {
+      clockTimer = window.setInterval(() => {
+        nowTick.value = Date.now();
+      }, 250);
+    }
+  } else if (clockTimer) {
+    window.clearInterval(clockTimer);
+    clockTimer = 0;
+  }
+}
+
+watch(needsClockTick, (active) => {
+  syncClockTimer(active);
+});
+
 watch(roomId, (next, prev) => {
   if (next !== prev) {
     void boot();
@@ -664,9 +743,7 @@ watch(roomId, (next, prev) => {
 });
 
 onMounted(() => {
-  clockTimer = window.setInterval(() => {
-    nowTick.value = Date.now();
-  }, 100);
+  syncClockTimer(needsClockTick.value);
   window.addEventListener('keydown', onKeyDown, true);
   void boot();
 });
@@ -681,7 +758,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="game-view" :class="game === 'graffiti' ? 'game-graffiti' : 'game-lts'">
+  <div
+    class="game-view"
+    :class="game === 'graffiti' ? 'game-graffiti' : 'game-lts'"
+    :data-quality="quality"
+  >
     <canvas
       :key="canvasKey"
       ref="canvasRef"
@@ -702,6 +783,30 @@ onBeforeUnmount(() => {
         </p>
       </div>
       <div class="game-tools">
+        <div class="game-seg game-quality" role="group" aria-label="画质与节能">
+          <span class="game-quality-label">画质</span>
+          <button
+            v-for="level in QUALITY_LEVELS"
+            :key="level"
+            type="button"
+            :class="{ on: quality === level }"
+            :title="`切换到${qualityLabels[level]}画质`"
+            @click="changeQuality(level)"
+          >
+            {{ qualityLabels[level] }}
+          </button>
+          <span class="game-quality-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="game-fps-btn"
+            :class="{ on: fpsCap === 30 }"
+            :aria-pressed="fpsCap === 30"
+            title="开启/关闭 30fps 省电模式"
+            @click="toggleFpsCap"
+          >
+            30fps
+          </button>
+        </div>
         <button class="game-code" type="button" @click="copyRoomLink" title="复制房间链接">
           房间 {{ room?.id ?? roomId }} <span aria-hidden="true">⧉</span>
         </button>

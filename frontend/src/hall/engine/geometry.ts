@@ -9,6 +9,9 @@ export function meshFromRaw(device: pc.GraphicsDevice, raw: RawMesh): pc.Mesh {
   mesh.setPositions(raw.positions);
   mesh.setNormals(raw.normals);
   mesh.setUvs(0, raw.uvs);
+  if (raw.colors) {
+    mesh.setColors32(raw.colors);
+  }
   mesh.setIndices(raw.indices);
   mesh.update(pc.PRIMITIVE_TRIANGLES);
   return mesh;

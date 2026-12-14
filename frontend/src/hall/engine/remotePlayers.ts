@@ -1,13 +1,19 @@
 /**
  * 其他访客的小人与昵称牌。
  * 服务端 10Hz 广播位置，这里在本地做插值，避免一卡一卡地跳。
+ *
+ * 优化：
+ * - 昵称牌复用场景级共享 quad Mesh（incRefCount 管理）并禁用光照（useLighting = false）；
+ * - 低档使用 minimal 远程角色（≤3 DC），中/高档使用 simple（≤6 DC）；
+ * - 暴露 hasActiveMotion() 供展厅暂停门帘时判断是否需要保持刷新。
  */
 import * as pc from 'playcanvas';
 import { quadMesh } from '../kit/meshgen';
-import { createAvatar, type Avatar } from './avatar';
+import { createAvatar, type Avatar, type AvatarDetail } from './avatar';
 import { meshEntity, meshFromRaw } from './geometry';
 import { createLabelTexture } from './labels';
 import type { MaterialLibrary } from './materials';
+import type { HallQuality } from './quality';
 
 export interface RemotePlayerState {
   id: string;
@@ -29,6 +35,7 @@ interface RemoteEntry {
   id: string;
   root: pc.Entity;
   avatar: Avatar;
+  coatColor: string;
   tag: pc.Entity;
   tagMaterial: pc.StandardMaterial;
   tagTexture: pc.Texture;
@@ -37,11 +44,15 @@ interface RemoteEntry {
   renderedYaw: number;
   airborne: boolean;
   hidden: boolean;
+  moving: boolean;
 }
 
 export interface RemotePlayers {
   /** 用服务端的最新名单全量覆盖 */
   apply(states: RemotePlayerState[]): void;
+  setQuality(quality: HallQuality): void;
+  /** 当前是否有远程访客在活跃移动或插值 */
+  hasActiveMotion(): boolean;
   clear(): void;
   update(dt: number, camera: pc.Entity): void;
   destroy(): void;
@@ -69,9 +80,15 @@ function wrapAngle(value: number): number {
   return Math.atan2(Math.sin(value), Math.cos(value));
 }
 
+function avatarDetailFor(quality: HallQuality): AvatarDetail {
+  return quality === 'low' ? 'minimal' : 'simple';
+}
+
 function createTag(
   app: pc.Application,
+  sharedTagMesh: pc.Mesh,
   nickname: string,
+  anisotropy: number,
 ): { entity: pc.Entity; material: pc.StandardMaterial; texture: pc.Texture } {
   const device = app.graphicsDevice;
   const texture = createLabelTexture(
@@ -85,37 +102,48 @@ function createTag(
       borderWidth: 3,
       radius: 12,
       padding: 18,
+      anisotropy,
     },
     'visitor-tag',
   );
 
   const material = new pc.StandardMaterial();
   material.name = 'visitor-tag';
-  material.diffuse = new pc.Color(1, 1, 1);
-  material.diffuseMap = texture;
+  material.useLighting = false;
+  material.useSkybox = false;
+  material.diffuse = new pc.Color(0, 0, 0);
   material.emissive = new pc.Color(1, 1, 1);
   material.emissiveMap = texture;
-  material.emissiveIntensity = 0.9;
+  material.emissiveIntensity = 0.95;
   material.opacityMap = texture;
-  material.useMetalness = false;
-  material.gloss = 0;
+  material.opacityMapChannel = 'a';
   material.blendType = pc.BLEND_NORMAL;
   material.depthWrite = false;
   material.cull = pc.CULLFACE_NONE;
   material.update();
 
-  const entity = meshEntity(
-    'visitor-tag',
-    meshFromRaw(device, quadMesh(1.32, 0.3)),
-    material,
-    { castShadows: false, receiveShadows: false },
-  );
+  const entity = meshEntity('visitor-tag', sharedTagMesh, material, {
+    castShadows: false,
+    receiveShadows: false,
+  });
   app.root.addChild(entity);
   return { entity, material, texture };
 }
 
 export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): RemotePlayers {
   const entries = new Map<string, RemoteEntry>();
+  let quality: HallQuality = lib.getQuality();
+  let activeMotion = false;
+
+  // 所有远程访客共享同一份昵称牌 quad Mesh
+  const sharedTagMesh = meshFromRaw(app.graphicsDevice, quadMesh(1.32, 0.3));
+  sharedTagMesh.incRefCount();
+  lib.own({
+    destroy(): void {
+      sharedTagMesh.decRefCount();
+      sharedTagMesh.destroy();
+    },
+  });
 
   const remove = (id: string): void => {
     const entry = entries.get(id);
@@ -134,17 +162,19 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
     root.setEulerAngles(0, (state.yaw * 180) / Math.PI, 0);
     app.root.addChild(root);
 
+    const coatColor = state.coatColor ?? coatFor(state.id);
     const avatar = createAvatar(app, lib, {
-      coatColor: state.coatColor ?? coatFor(state.id),
-      detail: 'simple',
+      coatColor,
+      detail: avatarDetailFor(quality),
     });
     root.addChild(avatar.root);
 
-    const tag = createTag(app, state.nickname);
+    const tag = createTag(app, sharedTagMesh, state.nickname, lib.getAnisotropy());
     const entry: RemoteEntry = {
       id: state.id,
       root,
       avatar,
+      coatColor,
       tag: tag.entity,
       tagMaterial: tag.material,
       tagTexture: tag.texture,
@@ -153,8 +183,27 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
       renderedYaw: state.yaw,
       airborne: state.airborne === true,
       hidden: false,
+      moving: state.moving === true,
     };
     entries.set(state.id, entry);
+  };
+
+  const setQuality = (next: HallQuality): void => {
+    const prevDetail = avatarDetailFor(quality);
+    const nextDetail = avatarDetailFor(next);
+    quality = next;
+    const anisotropy = lib.getAnisotropy();
+    for (const entry of entries.values()) {
+      entry.tagTexture.anisotropy = anisotropy;
+      if (prevDetail !== nextDetail) {
+        entry.avatar.destroy();
+        entry.avatar = createAvatar(app, lib, {
+          coatColor: entry.coatColor,
+          detail: nextDetail,
+        });
+        entry.root.addChild(entry.avatar.root);
+      }
+    }
   };
 
   const apply = (states: RemotePlayerState[]): void => {
@@ -171,6 +220,7 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
       entry.targetYaw = wrapAngle(state.yaw);
       entry.airborne = state.airborne === true;
       entry.hidden = state.hidden === true;
+      entry.moving = state.moving === true;
     }
     for (const id of [...entries.keys()]) {
       if (!seen.has(id)) remove(id);
@@ -179,6 +229,7 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
 
   const clear = (): void => {
     for (const id of [...entries.keys()]) remove(id);
+    activeMotion = false;
   };
 
   const update = (dt: number, camera: pc.Entity): void => {
@@ -186,6 +237,7 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
     const ky = 1 - Math.exp(-dt * 10);
     const cameraRotation = camera.getRotation();
     const cameraPos = camera.getPosition();
+    let anyMoving = false;
 
     for (const entry of entries.values()) {
       const position = entry.root.getPosition();
@@ -195,7 +247,6 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
       const distance = Math.hypot(dx, dy, dz);
       let speed = 0;
 
-      // 传送/远距离校正直接吸附，避免小人在半空横穿展厅
       if (distance > 8) {
         entry.root.setPosition(entry.target);
         entry.renderedYaw = entry.targetYaw;
@@ -213,24 +264,30 @@ export function createRemotePlayers(app: pc.Application, lib: MaterialLibrary): 
 
       const enabled = !entry.hidden;
       entry.root.enabled = enabled;
-      // 用插值产生的位移驱动步态，角色停下时腿也会自然停住
+      if (enabled && (entry.moving || distance > 0.05)) {
+        anyMoving = true;
+      }
+
       entry.avatar.update(dt, {
         speed: enabled ? speed : 0,
         airborne: enabled && entry.airborne,
       });
 
-      const distanceToCamera = cameraPos.distance(entry.root.getPosition());
-      // 贴得太近时收起昵称牌，避免挡住视线
+      const curPos = entry.root.getPosition();
+      const distanceToCamera = cameraPos.distance(curPos);
       entry.tag.enabled = enabled && distanceToCamera > 3.2 && distanceToCamera < 30;
       if (entry.tag.enabled) {
-        entry.tag.setPosition(position.x, position.y + 1.55, position.z);
+        entry.tag.setPosition(curPos.x, curPos.y + 1.55, curPos.z);
         entry.tag.setRotation(cameraRotation);
       }
     }
+    activeMotion = anyMoving;
   };
 
   return {
     apply,
+    setQuality,
+    hasActiveMotion: () => activeMotion,
     clear,
     update,
     destroy(): void {

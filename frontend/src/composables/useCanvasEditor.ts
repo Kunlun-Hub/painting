@@ -79,6 +79,65 @@ export function useCanvasEditor() {
   imageCanvas.height = doc.height;
   const imageCtx = imageCanvas.getContext('2d')!;
 
+  /** 自定义图层按需离屏画布缓存：避免每帧全量重绘自定义图层，同时保持橡皮擦与背景/底层隔离 */
+  interface CustomLayerBuffer {
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    dirty: boolean;
+  }
+  const customLayerBuffers = new Map<string, CustomLayerBuffer>();
+
+  const renderListeners = new Set<() => void>();
+  function notifyRender(): void {
+    for (const fn of renderListeners) fn();
+  }
+  function onRenderDirty(fn: () => void): () => void {
+    renderListeners.add(fn);
+    return () => renderListeners.delete(fn);
+  }
+
+  function getCustomLayerBuffer(layerId: string): CustomLayerBuffer {
+    let entry = customLayerBuffers.get(layerId);
+    if (!entry) {
+      const canvas = document.createElement('canvas');
+      canvas.width = doc.width;
+      canvas.height = doc.height;
+      entry = { canvas, ctx: canvas.getContext('2d')!, dirty: true };
+      customLayerBuffers.set(layerId, entry);
+    } else if (entry.canvas.width !== doc.width || entry.canvas.height !== doc.height) {
+      entry.canvas.width = doc.width;
+      entry.canvas.height = doc.height;
+      entry.dirty = true;
+    }
+    return entry;
+  }
+
+  function invalidateCustomLayers(layerId?: string): void {
+    if (layerId) {
+      const buf = customLayerBuffers.get(layerId);
+      if (buf) buf.dirty = true;
+      return;
+    }
+    for (const buf of customLayerBuffers.values()) buf.dirty = true;
+  }
+
+  function renderCustomLayer(layerId: string): HTMLCanvasElement {
+    const buf = getCustomLayerBuffer(layerId);
+    if (!buf.dirty) return buf.canvas;
+    buf.ctx.clearRect(0, 0, doc.width, doc.height);
+    for (const img of doc.images) {
+      if ((img.layerId ?? LAYER_IMAGE) === layerId) drawImageItem(buf.ctx, img);
+    }
+    for (const stroke of doc.strokes) {
+      if ((stroke.layerId ?? LAYER_STROKE) === layerId) drawStroke(buf.ctx, stroke);
+    }
+    for (const item of doc.texts) {
+      if ((item.layerId ?? LAYER_TEXT) === layerId) drawMultilineText(buf.ctx, item);
+    }
+    buf.dirty = false;
+    return buf.canvas;
+  }
+
   /** 图片元素缓存：src -> HTMLImageElement */
   const imageCache = new Map<string, HTMLImageElement>();
 
@@ -460,17 +519,30 @@ export function useCanvasEditor() {
 
   function renderStrokes(): void {
     brushCtx.clearRect(0, 0, doc.width, doc.height);
-    for (const stroke of doc.strokes) drawStroke(brushCtx, stroke);
+    for (const stroke of doc.strokes) {
+      if ((stroke.layerId ?? LAYER_STROKE) === LAYER_STROKE) {
+        drawStroke(brushCtx, stroke);
+      }
+    }
+    invalidateCustomLayers();
+    notifyRender();
   }
 
   function renderTexts(): void {
     textCtx.clearRect(0, 0, doc.width, doc.height);
-    for (const item of doc.texts) drawMultilineText(textCtx, item);
+    for (const item of doc.texts) {
+      if ((item.layerId ?? LAYER_TEXT) === LAYER_TEXT) {
+        drawMultilineText(textCtx, item);
+      }
+    }
+    invalidateCustomLayers();
+    notifyRender();
   }
 
   function renderImages(): void {
     imageCtx.clearRect(0, 0, doc.width, doc.height);
     for (const item of doc.images) {
+      if ((item.layerId ?? LAYER_IMAGE) !== LAYER_IMAGE) continue;
       const img = imageCache.get(item.src);
       if (!img || !img.complete) continue;
       imageCtx.save();
@@ -480,6 +552,8 @@ export function useCanvasEditor() {
       imageCtx.drawImage(img, -item.width / 2, -item.height / 2, item.width, item.height);
       imageCtx.restore();
     }
+    invalidateCustomLayers();
+    notifyRender();
   }
 
   // ---------- 图层 ----------
@@ -497,7 +571,6 @@ export function useCanvasEditor() {
   /** 按图层顺序绘制所有内容（预览与导出共用） */
   function drawLayers(ctx: CanvasRenderingContext2D): void {
     const order = activeLayers();
-    // 每个图层类型对应的离屏画布
     const source: Record<string, HTMLCanvasElement> = {
       [LAYER_IMAGE]: imageCanvas,
       [LAYER_STROKE]: brushCanvas,
@@ -511,21 +584,12 @@ export function useCanvasEditor() {
         ctx.drawImage(canvas, 0, 0);
         continue;
       }
-      // 自定义图层（如果元素被分到非内置图层）：单独绘制其内容
-      for (const img of doc.images) {
-        if ((img.layerId ?? LAYER_IMAGE) === layer.id) drawImageItem(ctx, img);
-      }
-      for (const stroke of doc.strokes) {
-        if ((stroke.layerId ?? LAYER_STROKE) === layer.id) drawStroke(ctx, stroke);
-      }
-      for (const item of doc.texts) {
-        if ((item.layerId ?? LAYER_TEXT) === layer.id) drawMultilineText(ctx, item);
-      }
+      ctx.drawImage(renderCustomLayer(layer.id), 0, 0);
     }
   }
 
   function renderAll(): void {
-    // 三张离屏画布各自渲染自己的内容（图层重排在合成时处理）
+    // 三张离屏画布各自渲染自己的内容，自定义图层标记脏待按需渲染
     renderImages();
     renderStrokes();
     renderTexts();
@@ -555,14 +619,11 @@ export function useCanvasEditor() {
     }
   }
 
-  /** 只绘制文字层（顶层画布） */
+  /** 只绘制文字层（顶层画布）：直接复用离屏 textCanvas，避免逐帧重绘文字与阴影 */
   function paintTextLayer(ctx: CanvasRenderingContext2D): void {
     const meta = layerOf(LAYER_TEXT);
     if (!meta || meta.visible === false) return;
-    // 文字层已被用户移到别处且内容被分流时，这里仍绘制文字层自身内容
-    for (const item of doc.texts) {
-      if ((item.layerId ?? LAYER_TEXT) === LAYER_TEXT) drawMultilineText(ctx, item);
-    }
+    ctx.drawImage(textCanvas, 0, 0);
   }
 
   /** 绘制单个图层的内容 */
@@ -576,24 +637,18 @@ export function useCanvasEditor() {
       ctx.drawImage(canvas, 0, 0);
       return;
     }
-    for (const img of doc.images) {
-      if ((img.layerId ?? LAYER_IMAGE) === layer.id) drawImageItem(ctx, img);
-    }
-    for (const stroke of doc.strokes) {
-      if ((stroke.layerId ?? LAYER_STROKE) === layer.id) drawStroke(ctx, stroke);
-    }
-    for (const item of doc.texts) {
-      if ((item.layerId ?? LAYER_TEXT) === layer.id) drawMultilineText(ctx, item);
-    }
+    ctx.drawImage(renderCustomLayer(layer.id), 0, 0);
   }
 
   /** 图层操作：切换可见性 */
-  function toggleLayerVisible(layerId: string): void {    const layers = activeLayers().map((l) => ({ ...l }));
+  function toggleLayerVisible(layerId: string): void {
+    const layers = activeLayers().map((l) => ({ ...l }));
     const target = layers.find((l) => l.id === layerId);
     if (!target) return;
     target.visible = !target.visible;
     doc.layers = layers;
     dirty.value = true;
+    notifyRender();
   }
 
   /** 图层操作：上移 / 下移 */
@@ -606,6 +661,7 @@ export function useCanvasEditor() {
     [layers[index], layers[next]] = [layers[next], layers[index]];
     doc.layers = layers;
     dirty.value = true;
+    notifyRender();
   }
 
   /** 把选中元素移到指定图层 */
@@ -650,6 +706,7 @@ export function useCanvasEditor() {
     if (layers.length === 0) return;
     pushHistory();
     doc.layers = layers;
+    customLayerBuffers.delete(layerId);
     // 把该层元素回收到底层，而不是删除内容
     for (const s of doc.strokes) if (s.layerId === layerId) s.layerId = LAYER_STROKE;
     for (const t of doc.texts) if (t.layerId === layerId) t.layerId = LAYER_TEXT;
@@ -839,6 +896,14 @@ export function useCanvasEditor() {
     }
   }
 
+  function strokeTargetCtx(layerId?: string): CanvasRenderingContext2D {
+    const targetId = layerId || LAYER_STROKE;
+    if (targetId === LAYER_STROKE) return brushCtx;
+    const buf = getCustomLayerBuffer(targetId);
+    if (buf.dirty) renderCustomLayer(targetId);
+    return buf.ctx;
+  }
+
   function pointerMove(clientX: number, clientY: number, canvas: HTMLCanvasElement): void {
     if (draggingImage) {
       const p = toLogical(clientX, clientY, canvas);
@@ -880,7 +945,6 @@ export function useCanvasEditor() {
     lastPointTime = nowTime;
 
     if (activeStroke.style === 'brush') {
-      // 越快越细，限制范围
       const factor = Math.max(0.25, Math.min(1.15, 1.25 - speed * 0.35));
       activeWidths.push(Math.max(1, editor.width * factor));
       activeStroke.widths = activeWidths;
@@ -890,24 +954,26 @@ export function useCanvasEditor() {
 
     pts.push(p.x, p.y);
 
-    // 实时预览：只重绘这一段
-    brushCtx.save();
+    // 实时预览：只增量绘制这一段到目标图层离屏画布
+    const targetCtx = strokeTargetCtx(activeStroke.layerId);
+    targetCtx.save();
     if (activeStroke.tool === 'eraser') {
-      brushCtx.globalCompositeOperation = 'destination-out';
-      brushCtx.strokeStyle = 'rgba(0,0,0,1)';
-      brushCtx.lineWidth = activeStroke.width;
-      brushCtx.lineJoin = 'round';
-      brushCtx.lineCap = 'round';
-      brushCtx.beginPath();
-      brushCtx.moveTo(lastX, lastY);
-      brushCtx.lineTo(p.x, p.y);
-      brushCtx.stroke();
+      targetCtx.globalCompositeOperation = 'destination-out';
+      targetCtx.strokeStyle = 'rgba(0,0,0,1)';
+      targetCtx.lineWidth = activeStroke.width;
+      targetCtx.lineJoin = 'round';
+      targetCtx.lineCap = 'round';
+      targetCtx.beginPath();
+      targetCtx.moveTo(lastX, lastY);
+      targetCtx.lineTo(p.x, p.y);
+      targetCtx.stroke();
     } else {
-      const idx = pts.length - 4; // 从倒数第二个点开始
-      drawStrokeSegment(brushCtx, activeStroke, idx);
+      const idx = pts.length - 4;
+      drawStrokeSegment(targetCtx, activeStroke, idx);
     }
-    brushCtx.restore();
+    targetCtx.restore();
     dirty.value = true;
+    notifyRender();
   }
 
   function pointerUp(): void {
@@ -921,16 +987,35 @@ export function useCanvasEditor() {
     }
     if (!drawing || !activeStroke) return;
     drawing = false;
-    // 变宽数据与点一一对应
-    if (activeStroke.style === 'brush') {
-      activeStroke.widths = activeWidths.slice(0, activeStroke.points.length / 2);
+    const finished = activeStroke;
+    if (finished.style === 'brush') {
+      finished.widths = activeWidths.slice(0, finished.points.length / 2);
     } else {
-      delete activeStroke.widths;
+      delete finished.widths;
     }
-    doc.strokes.push(activeStroke);
+    doc.strokes.push(finished);
     activeStroke = null;
     activeWidths = [];
-    renderStrokes();
+
+    // 单点点击（无 pointerMove）：只增量补画这一笔，不重绘全部历史笔画
+    if (finished.points.length === 2) {
+      drawStroke(strokeTargetCtx(finished.layerId), finished);
+      notifyRender();
+      return;
+    }
+
+    // 仅毛笔变宽依赖整笔总点数需重绘；常规/定宽/橡皮/图章/喷枪增量预览已完整，跳过全量重绘
+    if (finished.tool !== 'eraser' && finished.style === 'brush') {
+      const layerId = finished.layerId || LAYER_STROKE;
+      if (layerId === LAYER_STROKE) {
+        renderStrokes();
+      } else {
+        invalidateCustomLayers(layerId);
+        notifyRender();
+      }
+    } else {
+      notifyRender();
+    }
   }
 
   // ---------- 文字 ----------
@@ -1048,6 +1133,7 @@ export function useCanvasEditor() {
   function setBackground(patch: Partial<Background>): void {
     Object.assign(doc.background, patch);
     dirty.value = true;
+    notifyRender();
   }
 
   /**
@@ -1157,6 +1243,33 @@ export function useCanvasEditor() {
     renderAll();
   }
 
+  function canvasToDataUrlAsync(
+    canvas: HTMLCanvasElement,
+    type = 'image/png',
+    quality?: number,
+  ): Promise<string> {
+    return new Promise((resolve) => {
+      if (typeof canvas.toBlob !== 'function') {
+        resolve(canvas.toDataURL(type, quality));
+        return;
+      }
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(canvas.toDataURL(type, quality));
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => resolve(canvas.toDataURL(type, quality));
+          reader.readAsDataURL(blob);
+        },
+        type,
+        quality,
+      );
+    });
+  }
+
   function exportPng(): string {
     const out = document.createElement('canvas');
     out.width = doc.width;
@@ -1165,12 +1278,21 @@ export function useCanvasEditor() {
     return out.toDataURL('image/png');
   }
 
+  /** 异步导出 PNG（基于 canvas.toBlob），避免自动保存冻结主线程 */
+  function exportPngAsync(): Promise<string> {
+    const out = document.createElement('canvas');
+    out.width = doc.width;
+    out.height = doc.height;
+    compose(out);
+    return canvasToDataUrlAsync(out, 'image/png');
+  }
+
   /**
    * 导出「透明底」图：只画内容层，不画背景。
    * 专供抽象动物园使用 —— 生物在展示板里要能透出背景。
    * 尺寸压到长边 480，减少传输体积。
    */
-  function exportZooPng(): string {
+  function buildZooCanvas(): HTMLCanvasElement {
     const out = document.createElement('canvas');
     const maxEdge = 480;
     const scale = Math.min(1, maxEdge / Math.max(doc.width, doc.height));
@@ -1180,7 +1302,20 @@ export function useCanvasEditor() {
     ctx.scale(scale, scale);
     // 只画图层内容，跳过 paintBackground
     drawLayers(ctx);
-    return out.toDataURL('image/png');
+    return out;
+  }
+
+  function exportZooPng(): string {
+    return buildZooCanvas().toDataURL('image/png');
+  }
+
+  /** 异步导出动物园透明底图 */
+  function exportZooPngAsync(): Promise<string> {
+    return canvasToDataUrlAsync(buildZooCanvas(), 'image/png');
+  }
+
+  function isDrawing(): boolean {
+    return drawing || draggingText !== null || draggingImage !== null;
   }
 
   /** 按指定缩放导出（用于 2x 高清） */
@@ -1420,9 +1555,13 @@ export function useCanvasEditor() {
     undo,
     redo,
     exportPng,
+    exportPngAsync,
     exportZooPng,
+    exportZooPngAsync,
     exportAt,
     exportSized,
+    isDrawing,
+    onRenderDirty,
     serialize,
     load,
     markSaved,

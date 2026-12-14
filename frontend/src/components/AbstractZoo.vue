@@ -36,8 +36,6 @@ import {
   FOLLOWER_SPEED,
   KING_SPEED,
   applyShieldGeometry,
-  buildParticleList,
-  buildRainDrops,
   imageContentBounds,
   kick,
   moveAway,
@@ -51,6 +49,7 @@ import {
 
 const router = useRouter();
 const boardEl = ref<HTMLDivElement | null>(null);
+const fxCanvasEl = ref<HTMLCanvasElement | null>(null);
 
 const items = ref<ZooItem[]>([]);
 const loading = ref(true);
@@ -80,23 +79,125 @@ const pointerInside = ref(false);
 
 const isActiveUser = computed(() => authState.user?.status === 'active');
 
-const particleList = buildParticleList();
-/** 跟班粒子比王者少、小、范围窄，只是贴着涂鸦的一圈小火花 */
-const followerParticleList = buildParticleList(22, { min: 2, max: 3.4 });
+// ---------- 统一 2D Canvas 粒子特效（王者 56 颗 / 跟班 22 颗 / 雨滴 9 颗） ----------
+interface RadialSpark {
+  ux: number;
+  uy: number;
+  len: number;
+  delay: number;
+  duration: number;
+  size: number;
+  peak: number;
+}
 
-const rainDrops = buildRainDrops();
+interface RainStreak {
+  rx: number; // -0.44 ~ 0.44 相对乌云宽度
+  delay: number;
+  duration: number;
+  length: number;
+}
+
+function makeRadialSparks(count: number, minSize: number, maxSize: number): RadialSpark[] {
+  const list: RadialSpark[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const angle = (360 / count) * i + (Math.random() - 0.5) * 14;
+    const rad = (angle * Math.PI) / 180;
+    list.push({
+      ux: Math.cos(rad),
+      uy: Math.sin(rad),
+      len: 0.65 + Math.random() * 0.45,
+      delay: Math.random() * 2.4,
+      duration: 2.4 + Math.random() * 1.6,
+      size: minSize + Math.random() * (maxSize - minSize),
+      peak: 0.78 + Math.random() * 0.22,
+    });
+  }
+  return list;
+}
+
+function makeRainStreaks(count = 9): RainStreak[] {
+  const list: RainStreak[] = [];
+  for (let i = 0; i < count; i += 1) {
+    list.push({
+      rx: -0.44 + Math.random() * 0.88,
+      delay: Math.random() * 0.9,
+      duration: 0.6 + Math.random() * 0.5,
+      length: 9 + Math.random() * 7,
+    });
+  }
+  return list;
+}
+
+const kingSparks = makeRadialSparks(56, 2.2, 4.2);
+const followerSparks = makeRadialSparks(22, 1.4, 2.4);
+const rainStreaks = makeRainStreaks(9);
+
+/** 缓存每个生物的 DOM 节点与内容中心/跟班粒子半径，彻底消除 60fps querySelectorAll 与 O(N²) 查找 */
+const creatureNodeMap = new Map<number, HTMLElement>();
+const creatureContentMeta = new Map<
+  number,
+  { cx: number; cy: number; followerRadius: number; cloudTopOffset: number; cloudCenterX: number }
+>();
+
+let cachedBoardW = 800;
+let cachedBoardH = 460;
+let fxCtx: CanvasRenderingContext2D | null = null;
+let fxDpr = 1;
 
 let rafId = 0;
 let lastTime = 0;
 let lastTimedCheck = 0;
 let resizeObserver: ResizeObserver | null = null;
+let intersectionObserver: IntersectionObserver | null = null;
+let isIntersecting = true;
+let isPageVisible = typeof document === 'undefined' ? true : !document.hidden;
+
+function setCreatureNode(id: number, el: unknown): void {
+  if (el instanceof HTMLElement) {
+    creatureNodeMap.set(id, el);
+  } else {
+    creatureNodeMap.delete(id);
+  }
+}
+
+function syncBoardDimensions(): void {
+  const board = boardEl.value;
+  if (!board) return;
+  const w = board.clientWidth || 800;
+  const h = board.clientHeight || 460;
+  cachedBoardW = w;
+  cachedBoardH = h;
+  const canvas = fxCanvasEl.value;
+  if (canvas) {
+    fxDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const pw = Math.max(1, Math.round(w * fxDpr));
+    const ph = Math.max(1, Math.round(h * fxDpr));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    fxCtx = canvas.getContext('2d');
+  }
+}
+
+function startLoop(): void {
+  if (rafId || !isIntersecting || !isPageVisible) return;
+  lastTime = 0;
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopLoop(): void {
+  if (!rafId) return;
+  cancelAnimationFrame(rafId);
+  rafId = 0;
+  lastTime = 0;
+}
 
 // ---------- 尺寸 ----------
 
 function boardSize(): { w: number; h: number } {
-  const el = boardEl.value;
-  if (!el) return { w: 800, h: 300 };
-  return { w: el.clientWidth, h: el.clientHeight };
+  syncBoardDimensions();
+  return { w: cachedBoardW, h: cachedBoardH };
 }
 
 // ---------- 构建 ----------
@@ -219,22 +320,31 @@ async function buildCreatures(): Promise<void> {
       }
       c.w = nw;
       c.h = nh;
-      const el = boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
+      const el = creatureNodeMap.get(c.id) ?? boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
       if (el) {
+        creatureNodeMap.set(c.id, el);
         el.style.width = `${nw}px`;
         el.style.height = `${nh}px`;
-        // 给粒子层写入散射半径（取较长边；范围要够大，粒子才铺得开）
-        const parts = el.querySelector<HTMLElement>('.king-particles');
-        if (parts) {
-          const basis = Math.max(nw, nh) * 1.8;
-          parts.style.setProperty('--r', `${basis.toFixed(1)}px`);
-        }
+        const bounds = imageContentBounds(img);
+        const contentW = bounds ? (bounds.right - bounds.left) * nw : nw;
+        const contentH = bounds ? (bounds.bottom - bounds.top) * nh : nh;
+        const margin = Math.max(6, Math.min(12, Math.max(contentW, contentH) * 0.06));
+        const cloudH = nw * 0.54 * (36 / 64);
+        const contentTop = (bounds?.top ?? 0) * nh;
+        const cloudTopOffset = contentTop - cloudH - Math.max(2, nh * 0.02);
+        const cloudCenterX = (bounds?.centerX ?? 0.5) * nw;
+        creatureContentMeta.set(c.id, {
+          cx: (bounds?.centerX ?? 0.5) * nw,
+          cy: (bounds?.centerY ?? 0.5) * nh,
+          followerRadius: Math.min(Math.max(1, contentW / 2), Math.max(1, contentH / 2)) + margin,
+          cloudTopOffset,
+          cloudCenterX,
+        });
+
         // 王冠：按涂鸦实际内容的上沿摆放，悬在涂鸦上方而不是压在身上
         const crown = el.querySelector<HTMLElement>('.crown');
         if (crown) {
-          const bounds = imageContentBounds(img);
           const crownH = nw * 0.42 * (32 / 48);
-          const contentTop = (bounds?.top ?? 0) * nh;
           const gap = Math.max(2, nh * 0.03);
           crown.style.top = `${(contentTop - crownH - gap).toFixed(1)}px`;
           if (bounds) crown.style.left = `${(bounds.centerX * nw).toFixed(1)}px`;
@@ -242,11 +352,7 @@ async function buildCreatures(): Promise<void> {
         // 乌云：同样按内容上沿摆放，悬在头顶
         const cloud = el.querySelector<HTMLElement>('.rain-cloud');
         if (cloud) {
-          const bounds = imageContentBounds(img);
-          const cloudH = nw * 0.54 * (36 / 64);
-          const contentTop = (bounds?.top ?? 0) * nh;
-          const gap = Math.max(2, nh * 0.02);
-          cloud.style.top = `${(contentTop - cloudH - gap).toFixed(1)}px`;
+          cloud.style.top = `${cloudTopOffset.toFixed(1)}px`;
           if (bounds) cloud.style.left = `${(bounds.centerX * nw).toFixed(1)}px`;
         }
         // 圣盾：按涂鸦实际内容收紧，紧贴边缘
@@ -262,7 +368,7 @@ async function buildCreatures(): Promise<void> {
 
 /** 跟班铃铛按涂鸦内容上沿摆放；有乌云时再往上叠一层 */
 function positionFollowerBadge(c: Creature): void {
-  const el = boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
+  const el = creatureNodeMap.get(c.id) ?? boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
   const img = el?.querySelector<HTMLImageElement>('.creature-art');
   const badge = el?.querySelector<HTMLElement>('.follower-badge');
   if (!img || !badge) return;
@@ -282,45 +388,9 @@ function positionFollowerBadge(c: Creature): void {
   if (bounds) badge.style.left = `${(bounds.centerX * c.w).toFixed(1)}px`;
 }
 
-/**
- * 跟班金光粒子：逐颗按「涂鸦真实内容」的边缘计算位移，
- * 只比最外缘多出 6~12px，而不是统一飞出一个大圆。
- */
-function sizeFollowerParticles(c: Creature): void {
-  const el = boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
-  const parts = el?.querySelector<HTMLElement>('.follower-particles');
-  if (!parts) return;
-
-  const img = el?.querySelector<HTMLImageElement>('.creature-art') ?? null;
-  const bounds = img ? imageContentBounds(img) : null;
-
-  // 粒子从涂鸦真实内容的中心迸出
-  const centerX = (bounds?.centerX ?? 0.5) * c.w;
-  const centerY = (bounds?.centerY ?? 0.5) * c.h;
-  parts.style.left = `${centerX.toFixed(1)}px`;
-  parts.style.top = `${centerY.toFixed(1)}px`;
-
-  const contentW = bounds ? (bounds.right - bounds.left) * c.w : c.w;
-  const contentH = bounds ? (bounds.bottom - bounds.top) * c.h : c.h;
-  const halfW = Math.max(1, contentW / 2);
-  const halfH = Math.max(1, contentH / 2);
-  // 只比涂鸦最外缘多出一点点（6~12px），并且取较近的一边，
-  // 保证再小的涂鸦粒子也不会飞得太远。
-  const margin = Math.max(6, Math.min(12, Math.max(contentW, contentH) * 0.06));
-  const radius = Math.min(halfW, halfH) + margin;
-
-  for (const node of parts.querySelectorAll<HTMLElement>('i')) {
-    const cx = Number.parseFloat(node.style.getPropertyValue('--cx')) || 0;
-    const cy = Number.parseFloat(node.style.getPropertyValue('--cy')) || 0;
-    const len = Math.hypot(cx, cy) || 1;
-    node.style.setProperty('--dx', `${((cx / len) * radius).toFixed(1)}px`);
-    node.style.setProperty('--dy', `${((cy / len) * radius).toFixed(1)}px`);
-  }
-}
-
 /** 祝福成功后（圣盾是 v-if 新插入的）重新量一次尺寸和位置 */
 function sizeShield(c: Creature): void {
-  const el = boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
+  const el = creatureNodeMap.get(c.id) ?? boardEl.value?.querySelector<HTMLElement>(`[data-zoo-id="${c.id}"]`);
   const shield = el?.querySelector<HTMLElement>('.holy-shield');
   if (!shield) return;
   const img = el?.querySelector<HTMLImageElement>('.creature-art') ?? null;
@@ -366,9 +436,131 @@ function findFollowerKickTarget(
   return best;
 }
 
+// ---------- 2D Canvas 粒子渲染 ----------
+
+function drawFxOverlay(nowSec: number): void {
+  const ctx = fxCtx;
+  if (!ctx) return;
+  ctx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+  ctx.clearRect(0, 0, cachedBoardW, cachedBoardH);
+
+  const list = creatures.value;
+  if (list.length === 0) return;
+
+  for (let i = 0; i < list.length; i += 1) {
+    const c = list[i];
+    const meta = creatureContentMeta.get(c.id);
+    const bobY = c.state === 'walk' ? Math.sin(nowSec * c.bobSpeed + c.bobPhase) * 5 : 0;
+
+    // 1. 王者 56 颗金色粒子
+    if (c.isKing) {
+      const originX = c.x + c.w * 0.5;
+      const originY = c.y + bobY + c.h * 0.52;
+      const spreadR = Math.max(c.w, c.h) * 1.45;
+      for (let j = 0; j < kingSparks.length; j += 1) {
+        const s = kingSparks[j];
+        const phase = ((nowSec + s.delay) % s.duration) / s.duration;
+        const easeOut = 1 - (1 - phase) * (1 - phase);
+        const alpha =
+          phase < 0.08
+            ? (phase / 0.08) * s.peak
+            : phase < 0.45
+              ? s.peak
+              : s.peak * (1 - (phase - 0.45) / 0.55);
+        if (alpha <= 0.02) continue;
+        const dist = spreadR * s.len * (0.12 + 0.88 * easeOut);
+        const px = originX + s.ux * dist;
+        const py = originY + s.uy * dist;
+        const rad = s.size * (phase < 0.1 ? 0.6 + phase * 5 : 1.05 - phase * 0.25);
+
+        ctx.globalAlpha = alpha * 0.35;
+        ctx.fillStyle = '#ffbe30';
+        ctx.beginPath();
+        ctx.arc(px, py, rad * 1.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#fff5cc';
+        ctx.beginPath();
+        ctx.arc(px, py, rad * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 2. 跟班金光 22 颗香槟金粒子
+    if (c.followerGlow) {
+      const originX = c.x + (meta?.cx ?? c.w * 0.5);
+      const originY = c.y + bobY + (meta?.cy ?? c.h * 0.5);
+      const radius = meta?.followerRadius ?? Math.min(c.w, c.h) * 0.5 + 8;
+      for (let j = 0; j < followerSparks.length; j += 1) {
+        const s = followerSparks[j];
+        const phase = ((nowSec + s.delay) % s.duration) / s.duration;
+        const easeOut = 1 - (1 - phase) * (1 - phase);
+        const alpha =
+          phase < 0.08
+            ? (phase / 0.08) * s.peak
+            : phase < 0.45
+              ? s.peak
+              : s.peak * (1 - (phase - 0.45) / 0.55);
+        if (alpha <= 0.02) continue;
+        const dist = radius * (0.15 + 0.85 * easeOut);
+        const px = originX + s.ux * dist;
+        const py = originY + s.uy * dist;
+        const rad = s.size * (1.05 - phase * 0.2);
+
+        ctx.globalAlpha = alpha * 0.36;
+        ctx.fillStyle = '#ffcf72';
+        ctx.beginPath();
+        ctx.arc(px, py, rad * 1.75, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#fffaf0';
+        ctx.beginPath();
+        ctx.arc(px, py, rad * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. 乌云倒霉蛋 9 颗雨滴
+    if (c.isCursed) {
+      const cloudW = c.w * 0.54;
+      const cloudH = cloudW * (36 / 64);
+      const centerX = c.x + (meta?.cloudCenterX ?? c.w * 0.5);
+      const startY = c.y + bobY + (meta?.cloudTopOffset ?? -c.h * 0.08) + cloudH * 0.68;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#b4d4ff';
+      for (let j = 0; j < rainStreaks.length; j += 1) {
+        const d = rainStreaks[j];
+        const phase = ((nowSec + d.delay) % d.duration) / d.duration;
+        const alpha =
+          phase < 0.18
+            ? phase / 0.18
+            : phase < 0.8
+              ? 0.9
+              : 0.9 * (1 - (phase - 0.8) / 0.2);
+        if (alpha <= 0.02) continue;
+        const x = centerX + d.rx * cloudW;
+        const y = startY - 4 + phase * 54;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + d.length);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
 // ---------- 主循环 ----------
 
 function tick(time: number): void {
+  if (!isIntersecting || !isPageVisible) {
+    rafId = 0;
+    return;
+  }
   rafId = requestAnimationFrame(tick);
   if (!lastTime) {
     lastTime = time;
@@ -383,7 +575,6 @@ function tick(time: number): void {
     const ts = Date.now();
     let changed = false;
     for (const c of creatures.value) {
-      // 圣盾到期
       if (c.blessed && c.blessedUntil <= ts) {
         c.blessed = false;
         c.blessedUntil = 0;
@@ -391,7 +582,6 @@ function tick(time: number): void {
       }
       if (c.isFollower) {
         if (c.followerUntil <= ts) {
-          // 跟班 20 小时到期
           c.isFollower = false;
           c.followerUntil = 0;
           c.followerGlow = false;
@@ -400,7 +590,6 @@ function tick(time: number): void {
           c.followTargetId = null;
           changed = true;
         } else if (c.followerGlow && c.glowUntil <= ts) {
-          // 40 秒金光结束：先离开王身边，再重新去贴
           c.followerGlow = false;
           c.glowUntil = 0;
           c.cuddleCooldown = 2;
@@ -412,10 +601,8 @@ function tick(time: number): void {
     if (changed) triggerRef(creatures);
   }
 
-  const board = boardEl.value;
-  if (!board) return;
-  const boardW = board.clientWidth;
-  const boardH = board.clientHeight;
+  const boardW = cachedBoardW;
+  const boardH = cachedBoardH;
   const nowSec = time / 1000;
 
   /** 王者引用（赞最多） */
@@ -501,8 +688,6 @@ function tick(time: number): void {
             c.glowUntil = Date.now() + FOLLOWER_GLOW_MS;
             c.followTargetId = null;
             triggerRef(creatures);
-            // 粒子层是 v-if 新插入的，等 DOM 更新后按涂鸦尺寸设置散射半径
-            void nextTick(() => sizeFollowerParticles(c));
           }
         } else {
           c.x += c.vx * c.dir * dt;
@@ -594,12 +779,10 @@ function tick(time: number): void {
     }
   }
 
-  // ---- 应用样式 ----
-  const nodes = board.querySelectorAll<HTMLElement>('.creature');
-  for (const el of nodes) {
-    const id = Number(el.dataset.zooId);
-    const c = creatures.value.find((item) => item.id === id);
-    if (!c) continue;
+  // ---- 应用样式（直接遍历 creatures 与缓存的 Map<id, HTMLElement>，0 DOM 查询，O(N)） ----
+  for (const c of creatures.value) {
+    const el = creatureNodeMap.get(c.id);
+    if (!el) continue;
 
     let transform: string;
 
@@ -610,14 +793,11 @@ function tick(time: number): void {
       const bobY = Math.sin(nowSec * c.bobSpeed + c.bobPhase) * 5;
       const flipX = c.dir === -1 ? -1 : 1;
 
-      // 踢击动作：短暂向踢出方向拉伸（前伸）+ 压扁，形成「一脚踹出」的动势
       let kickScaleX = 1;
       let kickScaleY = 1;
       let kickShift = 0;
       if (c.kickAnimLeft > 0) {
-        // 0.26s 内由强到弱
-        const p = c.kickAnimLeft / 0.26; // 1 → 0
-        // 前 40% 迅速拉伸，后 60% 回弹
+        const p = c.kickAnimLeft / 0.26;
         const bulge = p > 0.6 ? (1 - p) / 0.4 : p / 0.6;
         kickScaleX = 1 + bulge * 0.55;
         kickScaleY = 1 - bulge * 0.28;
@@ -630,18 +810,15 @@ function tick(time: number): void {
         `scale(${(stretch * kickScaleX).toFixed(4)}, ${(squash * kickScaleY).toFixed(4)})`;
       el.style.opacity = '1';
     } else if (c.state === 'flying') {
-      // 沿飞行方向倾斜，配合旋转更有「被踹飞」的感觉
       transform =
         `translate3d(${c.x.toFixed(2)}px, ${c.y.toFixed(2)}px, 0) ` +
         `rotate(${(c.spin * 180) / Math.PI}deg)`;
       el.style.opacity = '1';
     } else {
-      // ---- 眩晕：明显左右摇晃 + 轻微旋转 + 压扁回弹 ----
       const t = c.stunTotal > 0 ? 1 - c.stunLeft / c.stunTotal : 1;
-      // 晃动幅度随时间衰减
       const decay = Math.max(0.25, 1 - t);
       const shake = Math.sin(nowSec * 16) * 7 * decay;
-      const tilt = Math.sin(nowSec * 9) * 6 * decay; // 左右倾斜角度
+      const tilt = Math.sin(nowSec * 9) * 6 * decay;
       const sq = 1 - c.landSquash;
       transform =
         `translate3d(${(c.x + shake).toFixed(2)}px, ${c.y.toFixed(2)}px, 0) ` +
@@ -651,11 +828,12 @@ function tick(time: number): void {
     }
 
     el.style.transform = transform;
-
-    // 状态类由这里直接维护（creatures 是 shallowRef，模板不会因内部字段变化而重渲染）
     el.classList.toggle('flying', c.state === 'flying');
     el.classList.toggle('stunned', c.state === 'stunned');
   }
+
+  // 在单张覆盖 2D Canvas 上统一绘制王者/跟班粒子与乌云雨滴
+  drawFxOverlay(nowSec);
 }
 
 // ---------- 数据加载 ----------
@@ -904,16 +1082,36 @@ watch(
   },
 );
 
+function onVisibilityChange(): void {
+  isPageVisible = !document.hidden;
+  if (isPageVisible) startLoop();
+  else stopLoop();
+}
+
 onMounted(async () => {
+  syncBoardDimensions();
   await loadZoo();
   if (isActiveUser.value) void loadQuota();
-  rafId = requestAnimationFrame(tick);
   document.addEventListener('keydown', onKeydown);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  if (typeof IntersectionObserver !== 'undefined' && boardEl.value) {
+    intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        isIntersecting = entries.some((entry) => entry.isIntersecting);
+        if (isIntersecting) startLoop();
+        else stopLoop();
+      },
+      { threshold: 0.01 },
+    );
+    intersectionObserver.observe(boardEl.value);
+  }
 
   if (typeof ResizeObserver !== 'undefined' && boardEl.value) {
     let lastW = boardEl.value.clientWidth;
     resizeObserver = new ResizeObserver(() => {
-      const w = boardEl.value?.clientWidth ?? 0;
+      syncBoardDimensions();
+      const w = cachedBoardW;
       if (Math.abs(w - lastW) / Math.max(1, lastW) > 0.1) {
         lastW = w;
         void buildCreatures();
@@ -921,12 +1119,18 @@ onMounted(async () => {
     });
     resizeObserver.observe(boardEl.value);
   }
+
+  startLoop();
 });
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId);
+  stopLoop();
   resizeObserver?.disconnect();
+  intersectionObserver?.disconnect();
+  creatureNodeMap.clear();
+  creatureContentMeta.clear();
   document.removeEventListener('keydown', onKeydown);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 </script>
 
@@ -955,6 +1159,7 @@ onBeforeUnmount(() => {
         <div
           v-for="c in creatures"
           :key="c.id"
+          :ref="(el) => setCreatureNode(c.id, el)"
           class="creature"
           :class="{
             king: c.isKing,
@@ -970,17 +1175,7 @@ onBeforeUnmount(() => {
           <!-- 王者光环 -->
           <span v-if="c.isKing" class="king-glow" aria-hidden="true"></span>
 
-          <!-- 王者粒子：向外飘散的金色光点 -->
-          <span v-if="c.isKing" class="king-particles" aria-hidden="true">
-            <i v-for="p in particleList" :key="p.id" :style="p.style"></i>
-          </span>
-
           <img class="creature-art" :src="c.imageUrl" :alt="c.title" draggable="false" />
-
-          <!-- 王的跟班：贴贴后的 40 秒，围绕涂鸦迸发的金色粒子 -->
-          <span v-if="c.followerGlow" class="follower-particles" aria-hidden="true">
-            <i v-for="p in followerParticleList" :key="p.id" :style="p.style"></i>
-          </span>
 
           <!-- 王的祝福：金色球形圣盾 -->
           <span v-if="c.blessed" class="holy-shield" aria-hidden="true"></span>
@@ -1012,7 +1207,7 @@ onBeforeUnmount(() => {
             <rect x="4" y="26" width="40" height="4.6" rx="1.4" fill="url(#crownGold)" stroke="#8a6516" stroke-width="1.2" />
           </svg>
 
-          <!-- 乌云倒霉蛋：头顶乌云 + 下雨 -->
+          <!-- 乌云倒霉蛋：头顶乌云（雨滴由单张覆盖 2D Canvas 统一绘制） -->
           <span v-if="c.isCursed" class="rain-cloud" aria-hidden="true">
             <svg viewBox="0 0 64 36">
               <defs>
@@ -1029,9 +1224,6 @@ onBeforeUnmount(() => {
               </g>
               <ellipse cx="33" cy="11" rx="11" ry="5" fill="rgba(255,255,255,0.10)" />
             </svg>
-            <span class="drops">
-              <i v-for="d in rainDrops" :key="d.id" :style="d.style"></i>
-            </span>
           </span>
 
           <!-- 王的跟班：头顶侍从铃铛 -->
@@ -1091,6 +1283,9 @@ onBeforeUnmount(() => {
           />
         </span>
       </span>
+
+      <!-- 单张覆盖 2D Canvas：统一绘制王者粒子、跟班粒子与乌云雨滴 -->
+      <canvas ref="fxCanvasEl" class="zoo-fx-canvas" aria-hidden="true"></canvas>
 
       <div class="zoo-floor" aria-hidden="true"></div>
     </div>

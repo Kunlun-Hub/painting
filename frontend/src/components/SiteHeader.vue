@@ -76,7 +76,7 @@ async function handleLogout(): Promise<void> {
   gap: 24px;
   padding: 0 28px;
   background: var(--topbar-bg);
-  backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
 }
 
