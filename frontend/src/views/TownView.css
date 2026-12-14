@@ -817,6 +817,539 @@
   }
 }
 
+/* ---------- 顶栏时间 / 天气胶囊与下拉面板 ---------- */
+.town-popover-wrap {
+  position: relative;
+}
+
+.town-env-pill {
+  gap: 5px;
+}
+
+.town-weather-timer {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+}
+
+.town-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 45;
+  min-width: 220px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 12px 30px var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.town-weather-popover {
+  min-width: 256px;
+}
+
+.town-popover-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.town-popover-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.town-popover-opt:hover {
+  background: var(--bg-elev-2);
+}
+
+.town-popover-opt.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.town-popover-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.town-popover-desc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  margin: 4px 2px 8px;
+}
+
+.town-popover-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-elev-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 池塘钓鱼小游戏弹窗 ---------- */
+.town-fish-env-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+  margin-bottom: 14px;
+  font-size: 12px;
+}
+
+.town-env-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  font-weight: 700;
+}
+
+.town-env-bonus {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.town-fish-stage {
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  padding: 16px;
+  text-align: center;
+}
+
+.town-fish-pond-bg {
+  position: relative;
+  height: 112px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #3b8fb0 0%, #246888 100%);
+  border: 2px solid #2f1c16;
+  margin-bottom: 14px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.town-fish-water-line {
+  position: absolute;
+  inset: auto 0 28px 0;
+  height: 2px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(224, 248, 255, 0.55) 0 18px,
+    transparent 18px 42px
+  );
+}
+
+.town-fish-bobber {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #2f1c16;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 0 0 6px rgba(224, 248, 255, 0.22);
+  animation: bobber-idle 2s ease-in-out infinite;
+}
+
+.town-fish-bobber.biting {
+  animation: bobber-bite 0.28s ease-in-out infinite;
+  box-shadow: 0 0 0 10px rgba(254, 240, 138, 0.42);
+}
+
+.bobber-top {
+  flex: 1;
+  background: #ef4444;
+}
+
+.bobber-bot {
+  flex: 1;
+  background: #ffffff;
+}
+
+@keyframes bobber-idle {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(5px); }
+}
+
+@keyframes bobber-bite {
+  0%, 100% { transform: translateY(-2px) scale(1.06); }
+  50% { transform: translateY(8px) scale(0.96); }
+}
+
+.town-fish-bite-alert {
+  position: absolute;
+  top: 10px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: #fef08a;
+  color: #713f12;
+  border: 2px solid #2f1c16;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.town-fish-prompt {
+  font-size: 13px;
+  color: var(--ink-2);
+  margin: 0;
+}
+
+.town-fish-wait-dots {
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.town-fish-wait-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.45;
+  animation: bobber-idle 0.9s infinite;
+}
+
+.town-fish-wait-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.town-fish-wait-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+.town-timing-track {
+  position: relative;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-elev-1);
+  border: 2px solid var(--line-strong);
+  margin: 14px 0 8px;
+  overflow: hidden;
+}
+
+.town-timing-good {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 30%;
+  width: 40%;
+  background: rgba(34, 197, 94, 0.38);
+}
+
+.town-timing-perfect {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 44%;
+  width: 12%;
+  background: rgba(251, 191, 36, 0.78);
+}
+
+.town-timing-pointer {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 6px;
+  margin-left: -3px;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1.5px solid #0f172a;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
+}
+
+.town-timing-legend {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+
+.town-reel-btn {
+  min-width: 210px;
+}
+
+/* 惊喜战利品卡片 */
+.town-loot-card {
+  border-radius: 14px;
+  border: 2px solid var(--line-strong);
+  background: var(--bg-elev-2);
+  padding: 16px;
+}
+
+.town-loot-card.rarity-epic {
+  box-shadow: 0 0 24px rgba(192, 132, 252, 0.2);
+}
+
+.town-loot-card.rarity-legendary {
+  box-shadow: 0 0 28px rgba(251, 191, 36, 0.32);
+}
+
+.town-loot-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.town-grade-pill,
+.town-new-pill,
+.town-record-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.town-grade-pill {
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-2);
+}
+
+.town-new-pill {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
+}
+
+.town-record-pill {
+  background: rgba(251, 191, 36, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  color: var(--gold-hi);
+}
+
+.town-loot-hero {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+
+.town-loot-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 14px;
+  border: 2px solid var(--line-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 38px;
+  flex: none;
+}
+
+.town-loot-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.town-loot-name {
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.town-loot-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 6px 0 8px;
+  line-height: 1.45;
+}
+
+.town-loot-stats {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+/* ---------- 背包、图鉴与跳蚤集市卡片 ---------- */
+.town-rarity-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.town-cat-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.town-bag-card,
+.town-market-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.town-bag-top {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.town-bag-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  border: 1.5px solid var(--line-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  flex: none;
+}
+
+.town-bag-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.town-bag-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.town-listed-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.town-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 10px;
+}
+
+.town-catalog-card {
+  padding: 11px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  text-align: center;
+}
+
+.town-catalog-card.locked {
+  opacity: 0.58;
+}
+
+.town-catalog-icon {
+  font-size: 26px;
+  margin-bottom: 4px;
+}
+
+.town-catalog-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.town-catalog-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.town-catalog-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.town-market-filter-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.town-market-note {
+  margin: 8px 0 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--panel-solid);
+  border: 1px dashed var(--line-strong);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.town-market-seller {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+.town-market-price {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--gold-hi);
+}
+
+.town-market-ref {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.town-sold-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.town-sold-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+
 @media (max-width: 430px) {
   .town-minimap-box {
     width: 154px;

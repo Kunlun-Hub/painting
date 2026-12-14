@@ -7,15 +7,32 @@ import {
   type TownBillboardOrder,
   type TownBillboardSlot,
   type TownCosmeticDef,
+  type TownFishingCastResponse,
+  type TownInventoryItem,
+  type TownInventoryResponse,
   type TownJobDef,
   type TownJukeboxEntry,
   type TownMeResponse,
   type TownNotice,
   type TownTrackDef,
+  type TownWeatherState,
 } from '@/api/client';
 import ThemeToggle from '@/components/ThemeToggle.vue';
+import TownFishingModal, { type FishingUiPhase } from '@/components/town/TownFishingModal.vue';
+import TownInventoryModal from '@/components/town/TownInventoryModal.vue';
+import TownMarketModal from '@/components/town/TownMarketModal.vue';
 import { authState, isActive, isAdmin } from '@/state/auth';
 import { TownJukeboxAudio } from '@/town/jukeboxAudio';
+import {
+  formatLocalClock,
+  formatWeatherCountdown,
+  loadSavedTimeMode,
+  resolveTimePeriod,
+  saveTimeMode,
+  TOWN_TIME_MODE_OPTIONS,
+  TOWN_TIME_PERIODS,
+  type TownTimeMode,
+} from '@/town/townEnvironment';
 import {
   findNearbyInteractive,
   hitTestInteractive,
@@ -43,7 +60,6 @@ import {
   type TownSocketStatus,
 } from '@/town/townSocket';
 import { openAuth } from '@/ui/authModal';
-import { theme } from '@/ui/theme';
 import { toast } from '@/ui/toast';
 import './TownView.css';
 
@@ -124,8 +140,35 @@ type ModalKind =
   | 'shop'
   | 'checkin'
   | 'jukebox'
-  | 'notices';
+  | 'notices'
+  | 'fishing'
+  | 'inventory'
+  | 'market';
 const activeModal = ref<ModalKind>(null);
+
+// 时间系统（默认跟随现实时间，支持自由切换四时段）与全街区动态天气
+const timeMode = ref<TownTimeMode>(loadSavedTimeMode());
+const clockNow = ref(Date.now());
+const timeMenuOpen = ref(false);
+const weatherMenuOpen = ref(false);
+const currentWeather = ref<TownWeatherState | null>(null);
+
+const currentPeriod = computed(() => resolveTimePeriod(timeMode.value, new Date(clockNow.value)));
+const currentPeriodMeta = computed(() => TOWN_TIME_PERIODS[currentPeriod.value]);
+const localClockText = computed(() => formatLocalClock(new Date(clockNow.value)));
+const weatherCountdown = computed(() =>
+  currentWeather.value ? formatWeatherCountdown(currentWeather.value.endsAt, clockNow.value) : '—',
+);
+
+// 钓鱼、背包与跳蚤市场状态
+const fishingPhase = ref<FishingUiPhase>('idle');
+const fishingRemaining = ref(60);
+const fishingDailyLimit = ref(60);
+const fishingUnlockedCount = ref(0);
+const fishingTotalCount = ref(28);
+const fishingCooldownSec = ref(0);
+const pendingListItem = ref<TownInventoryItem | null>(null);
+const marketRefreshTick = ref(0);
 const selectedSlotId = ref<string | null>(null);
 const selectedSlot = computed(
   () => slots.value.find((s) => s.id === selectedSlotId.value) ?? null,
@@ -273,6 +316,15 @@ async function loadBootstrap(): Promise<void> {
     currentTrack.value = res.jukebox.current;
     trackQueue.value = res.jukebox.queue;
     onlineCount.value = Math.max(1, res.onlineCount);
+    if (res.weather) {
+      currentWeather.value = res.weather;
+    }
+    if (typeof res.fishingDailyLimit === 'number') {
+      fishingDailyLimit.value = res.fishingDailyLimit;
+    }
+    if (typeof res.fishingCatalogCount === 'number') {
+      fishingTotalCount.value = res.fishingCatalogCount;
+    }
     if (res.jukebox.current) {
       audio.setTrack(res.jukebox.current.track_id);
     }
@@ -298,6 +350,101 @@ async function loadMe(): Promise<void> {
   } catch {
     // 忽略未登录或临时错误
   }
+}
+
+async function syncInventoryStats(): Promise<void> {
+  if (!isActive()) return;
+  try {
+    const inv = await api.town.inventory();
+    applyInventoryMeta(inv);
+  } catch {
+    // ignore
+  }
+}
+
+function applyInventoryMeta(inv: TownInventoryResponse): void {
+  fishingRemaining.value = inv.fishingRemaining;
+  fishingDailyLimit.value = inv.dailyLimit;
+  fishingUnlockedCount.value = inv.unlockedCount;
+  fishingTotalCount.value = inv.totalCount;
+  fishingCooldownSec.value = inv.cooldownRemainingSec;
+}
+
+function selectTimeMode(mode: TownTimeMode): void {
+  timeMode.value = mode;
+  saveTimeMode(mode);
+  timeMenuOpen.value = false;
+  const label = TOWN_TIME_MODE_OPTIONS.find((o) => o.mode === mode)?.label ?? '跟随现实';
+  toast(mode === 'realtime' ? '街区时间已恢复跟随现实本地时钟' : `街区时段已切换为「${label}」`);
+}
+
+function toggleTimeMenu(): void {
+  timeMenuOpen.value = !timeMenuOpen.value;
+  if (timeMenuOpen.value) weatherMenuOpen.value = false;
+}
+
+function toggleWeatherMenu(): void {
+  weatherMenuOpen.value = !weatherMenuOpen.value;
+  if (weatherMenuOpen.value) timeMenuOpen.value = false;
+}
+
+function closeEnvMenus(): void {
+  timeMenuOpen.value = false;
+  weatherMenuOpen.value = false;
+}
+
+function openFishingModal(): void {
+  closeEnvMenus();
+  if (!requireLoginForAction('登录后即可在动物园池塘抛竿钓鱼')) return;
+  localPlayer.dir = 'down';
+  fishingPhase.value = 'idle';
+  activeModal.value = 'fishing';
+  void syncInventoryStats();
+}
+
+function openInventoryModal(listItem: TownInventoryItem | null = null): void {
+  closeEnvMenus();
+  if (!requireLoginForAction('登录后即可查看街区背包与鱼获图鉴')) return;
+  pendingListItem.value = listItem;
+  activeModal.value = 'inventory';
+}
+
+function openMarketModal(): void {
+  closeEnvMenus();
+  activeModal.value = 'market';
+}
+
+function handleFishingCaught(res: TownFishingCastResponse): void {
+  fishingRemaining.value = res.fishingRemaining;
+  fishingDailyLimit.value = res.dailyLimit;
+  fishingCooldownSec.value = res.cooldownSec;
+  if (res.isNewCatalog) {
+    fishingUnlockedCount.value = Math.min(fishingTotalCount.value, fishingUnlockedCount.value + 1);
+  }
+  if (res.weather) currentWeather.value = res.weather;
+  addCoinFloat(`${res.item.icon} ${res.item.name}`, '#38bdf8');
+}
+
+function handleFishingRecycled(payload: { itemId: number; earned: number; coins: number }): void {
+  if (me.value) {
+    me.value.wallet.coins = payload.coins;
+    me.value.wallet.total_earned += payload.earned;
+  }
+  addCoinFloat(`+${payload.earned} 币`, '#fbbf24');
+}
+
+function handleModalCoinsUpdated(payload: { coins: number; delta: number; label: string }): void {
+  if (me.value) {
+    me.value.wallet.coins = payload.coins;
+    if (payload.delta > 0) me.value.wallet.total_earned += payload.delta;
+  }
+  addCoinFloat(payload.label, payload.delta >= 0 ? '#fbbf24' : '#f87171');
+}
+
+function goFishingFromModal(): void {
+  closeModal();
+  teleportTo(520, 1492, '湖畔钓台');
+  openFishingModal();
 }
 
 function syncTryOnFromWallet(): void {
@@ -351,6 +498,10 @@ function triggerInteractive(target: InteractiveTarget): void {
     activeModal.value = 'notices';
   } else if (spot.kind === 'shop') {
     openShopModal();
+  } else if (spot.kind === 'fishing') {
+    openFishingModal();
+  } else if (spot.kind === 'market') {
+    openMarketModal();
   } else if (spot.kind === 'job') {
     selectedJobKey.value = spot.jobKey ?? 'gallery_guide';
     workProgress.value = 0;
@@ -372,6 +523,8 @@ function openDirectoryModal(): void {
 
 function closeModal(): void {
   activeModal.value = null;
+  pendingListItem.value = null;
+  fishingPhase.value = 'idle';
   stopWorkTimer();
 }
 
@@ -684,6 +837,7 @@ function sendQuickEmote(key: string): void {
 
 // ---------- Canvas 点击、键盘、主循环 ----------
 function handleCanvasPointerDown(event: PointerEvent): void {
+  closeEnvMenus();
   if (activeModal.value) return;
   const canvas = canvasRef.value;
   if (!canvas) return;
@@ -765,7 +919,7 @@ function drawMinimap(ts: number, viewW: number, viewH: number): void {
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   minimapRenderer.render(ctx, cssW, cssH, dpr, {
-    theme: theme.value,
+    theme: currentPeriod.value === 'night' ? 'dark' : 'light',
     now: ts,
     player: { x: localPlayer.x, y: localPlayer.y, dir: localPlayer.dir },
     remotePlayers: remotePlayers.value,
@@ -880,7 +1034,8 @@ function stepAndRender(ts: number): void {
       ];
 
       renderer.render(ctx, {
-        theme: theme.value,
+        period: currentPeriod.value,
+        weather: currentWeather.value,
         now: ts,
         camX: cameraX,
         camY: cameraY,
@@ -893,6 +1048,14 @@ function stepAndRender(ts: number): void {
         chatBubbles,
         emoteBubbles,
         coinFloats,
+        fishingAnim:
+          activeModal.value === 'fishing'
+            ? {
+                active: true,
+                phase: fishingPhase.value,
+                playerId: selfSocketId.value || 'local',
+              }
+            : null,
         onVisibleActiveBillboard: (slotId) => {
           if (reportedImpressions.has(slotId)) return;
           reportedImpressions.add(slotId);
@@ -948,6 +1111,9 @@ onMounted(() => {
       selfSocketId.value = payload.selfId;
       remotePlayers.value = payload.players;
       onlineCount.value = Math.max(1, payload.onlineCount);
+      if (payload.weather) {
+        currentWeather.value = payload.weather;
+      }
     },
     onPlayers: (players, count) => {
       remotePlayers.value = players;
@@ -982,7 +1148,14 @@ onMounted(() => {
     onNoticeAdded: (notice) => {
       notices.value = [notice, ...notices.value.filter((n) => n.id !== notice.id)].slice(0, 30);
     },
-    onWalletUpdated: ({ coins, delta, note }) => {
+    onWeatherUpdated: (weather) => {
+      currentWeather.value = weather;
+      showBanner(`${weather.icon} 街区天气变为「${weather.label}」· ${weather.fishingBonusText}`);
+    },
+    onMarketUpdated: () => {
+      marketRefreshTick.value += 1;
+    },
+    onWalletUpdated: ({ coins, delta, note, source }) => {
       if (me.value) {
         me.value.wallet.coins = coins;
         if (delta > 0) {
@@ -992,7 +1165,10 @@ onMounted(() => {
         void loadMe();
       }
       const noteSuffix = note ? `（${note}）` : '';
-      if (delta > 0) {
+      if (source === 'market_sell') {
+        addCoinFloat(`+${delta} 币`, '#4ade80');
+        toast(`🎉 ${note || '跳蚤集市售出物品'}，入账 +${delta} 街区币！`);
+      } else if (delta > 0) {
         addCoinFloat(`+${delta} 币`, '#fbbf24');
         toast(`管理员为你发放了 +${delta} 街区币${noteSuffix}`);
       } else {
@@ -1017,8 +1193,12 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   cooldownTimer = setInterval(() => {
+    clockNow.value = Date.now();
     for (const key of Object.keys(liveCooldowns)) {
       if (liveCooldowns[key] > 0) liveCooldowns[key] -= 1;
+    }
+    if (fishingCooldownSec.value > 0) {
+      fishingCooldownSec.value -= 1;
     }
   }, 1000);
 
@@ -1071,6 +1251,66 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           <span class="town-status-short">街区</span>
           <span class="town-online-text" style="color: var(--muted)">· {{ onlineCount }} 人在线</span>
         </div>
+
+        <!-- 时间胶囊（默认跟随现实，可自由切换四时段） -->
+        <div class="town-popover-wrap">
+          <button
+            class="town-pill town-env-pill"
+            type="button"
+            title="点击切换街区时间（默认跟随现实）"
+            @click.stop="toggleTimeMenu"
+          >
+            <span>{{ currentPeriodMeta.icon }}</span>
+            <span>{{ timeMode === 'realtime' ? `${localClockText} · ${currentPeriodMeta.label}` : `${currentPeriodMeta.label} · 锁定` }}</span>
+          </button>
+          <div v-if="timeMenuOpen" class="town-popover" @click.stop>
+            <div class="town-popover-title">街区时段切换</div>
+            <button
+              v-for="opt in TOWN_TIME_MODE_OPTIONS"
+              :key="opt.mode"
+              type="button"
+              class="town-popover-opt"
+              :class="{ active: timeMode === opt.mode }"
+              @click="selectTimeMode(opt.mode)"
+            >
+              <span>{{ opt.icon }} {{ opt.label }}</span>
+              <span class="town-popover-hint">{{ opt.hint }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 全街区同步动态天气胶囊 -->
+        <div v-if="currentWeather" class="town-popover-wrap">
+          <button
+            class="town-pill town-env-pill"
+            type="button"
+            :title="currentWeather.fishingBonusText"
+            @click.stop="toggleWeatherMenu"
+          >
+            <span>{{ currentWeather.icon }}</span>
+            <span>{{ currentWeather.label }}</span>
+            <span class="town-weather-timer">· {{ weatherCountdown }}</span>
+          </button>
+          <div v-if="weatherMenuOpen" class="town-popover town-weather-popover" @click.stop>
+            <div class="town-popover-title">
+              {{ currentWeather.icon }} 当前全街区天气：{{ currentWeather.label }}
+            </div>
+            <p class="town-popover-desc">{{ currentWeather.fishingBonusText }}</p>
+            <div class="town-popover-meta">
+              <span>预计剩余持续时间</span>
+              <strong>{{ weatherCountdown }}</strong>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              style="width: 100%; margin-top: 8px"
+              @click="goFishingFromModal"
+            >
+              🎣 前往动物园湖畔钓台
+            </button>
+          </div>
+        </div>
+
         <button class="town-pill town-jukebox-bar" @click="activeModal = 'jukebox'">
           <span class="town-jukebox-note">♪</span>
           <span>{{ currentTrack ? currentTrack.track_title : '点歌台待播' }}</span>
@@ -1097,8 +1337,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           <span class="town-login-long">游客观光 · 登录解锁互动</span>
           <span class="town-login-short">登录 / 注册</span>
         </button>
+        <button class="town-pill" @click="openInventoryModal()">🎒 背包</button>
+        <button class="town-pill" @click="openMarketModal">🏪 集市</button>
         <button class="town-pill town-pill-minor" @click="openShopModal">装扮店</button>
-        <button class="town-pill" @click="openDirectoryModal">广告牌 (18)</button>
+        <button class="town-pill town-pill-minor" @click="openDirectoryModal">广告牌 (18)</button>
         <button class="town-pill town-pill-minor" @click="activeModal = 'notices'">公告板</button>
         <button v-if="isAdmin()" class="town-pill" @click="router.push('/admin/town')">街区后台</button>
       </div>
@@ -1764,5 +2006,46 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
         </div>
       </div>
     </div>
+
+    <!-- ===================== 弹窗 9：湖畔池塘钓鱼小游戏 ===================== -->
+    <TownFishingModal
+      v-if="activeModal === 'fishing'"
+      :weather="currentWeather"
+      :period="currentPeriod"
+      :fishing-remaining="fishingRemaining"
+      :daily-limit="fishingDailyLimit"
+      :unlocked-count="fishingUnlockedCount"
+      :total-count="fishingTotalCount"
+      :cooldown-sec="fishingCooldownSec"
+      @close="closeModal"
+      @phase-change="(p) => { fishingPhase = p; }"
+      @caught="handleFishingCaught"
+      @recycled="handleFishingRecycled"
+      @open-list-item="(item) => openInventoryModal(item)"
+      @open-inventory="openInventoryModal()"
+    />
+
+    <!-- ===================== 弹窗 10：街区背包与图鉴 ===================== -->
+    <TownInventoryModal
+      v-if="activeModal === 'inventory'"
+      :initial-list-item="pendingListItem"
+      @close="closeModal"
+      @coins-updated="handleModalCoinsUpdated"
+      @inventory-synced="applyInventoryMeta"
+      @open-market="openMarketModal"
+      @go-fishing="goFishingFromModal"
+    />
+
+    <!-- ===================== 弹窗 11：玩家跳蚤集市 ===================== -->
+    <TownMarketModal
+      v-if="activeModal === 'market'"
+      :current-user-id="authState.user?.id ?? null"
+      :is-logged-active="isLoggedActive"
+      :refresh-tick="marketRefreshTick"
+      @close="closeModal"
+      @require-login="(hint) => requireLoginForAction(hint)"
+      @coins-updated="handleModalCoinsUpdated"
+      @open-inventory="openInventoryModal()"
+    />
   </div>
 </template>

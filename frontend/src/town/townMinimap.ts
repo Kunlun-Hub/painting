@@ -37,17 +37,21 @@ const BUILDING_COLORS: Record<BuildingDef['kind'], string> = {
 };
 
 const LANDMARK_LABEL_OFFSET: Record<string, { x: number; y: number }> = {
-  plaza: { x: 14, y: 15 },
+  plaza: { x: 0, y: -11 },
+  market: { x: -16, y: 12 },
+  fishing: { x: 16, y: 12 },
   museum: { x: 0, y: 16 },
   studio: { x: 0, y: 16 },
   shop: { x: 0, y: -10 },
   arcade: { x: 0, y: -10 },
-  park: { x: 0, y: -10 },
+  park: { x: -12, y: -12 },
 };
 
 /** 小屏迷你地图用两字/三字简称，避免标签互相压住 */
 const LANDMARK_SHORT_NAME: Record<string, string> = {
   plaza: '广场',
+  market: '集市',
+  fishing: '钓台',
   museum: '美术馆',
   studio: '画室',
   shop: '潮品',

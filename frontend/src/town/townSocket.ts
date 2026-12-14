@@ -1,5 +1,5 @@
 // 2D 像素街区 WebSocket 客户端：游客只读观光 / 居民实时位置与聊天气泡 / 断线自动重连
-import type { TownJukeboxEntry, TownNotice } from '@/api/client';
+import type { TownJukeboxEntry, TownNotice, TownWeatherState } from '@/api/client';
 
 export type TownDir = 'up' | 'down' | 'left' | 'right';
 export type TownSocketStatus = 'connecting' | 'online' | 'offline' | 'error';
@@ -35,6 +35,7 @@ export interface TownSocketOptions {
     self: TownRemotePlayer;
     players: TownRemotePlayer[];
     onlineCount: number;
+    weather?: TownWeatherState;
   }) => void;
   onPlayers: (players: TownRemotePlayer[], onlineCount: number) => void;
   onChat: (msg: { id: string; nickname: string; text: string; at: number }) => void;
@@ -42,7 +43,9 @@ export interface TownSocketOptions {
   onJukebox: (track: TownJukeboxEntry) => void;
   onBillboardUpdated: (slotId: string) => void;
   onNoticeAdded: (notice: TownNotice) => void;
-  onWalletUpdated?: (payload: { coins: number; delta: number; note: string }) => void;
+  onWeatherUpdated?: (weather: TownWeatherState) => void;
+  onMarketUpdated?: (payload: { action?: string; listingId?: number }) => void;
+  onWalletUpdated?: (payload: { coins: number; delta: number; note: string; source?: string }) => void;
   onStatus: (status: TownSocketStatus, message?: string) => void;
   onServerError?: (code: string, message: string) => void;
 }
@@ -205,6 +208,10 @@ export function createTownSocket(options: TownSocketOptions): TownSocketClient {
           self: msg.self as TownRemotePlayer,
           players: [...roster.values()],
           onlineCount,
+          weather:
+            msg.weather && typeof msg.weather === 'object'
+              ? (msg.weather as TownWeatherState)
+              : undefined,
         });
         sendStateNow(true);
         break;
@@ -285,12 +292,26 @@ export function createTownSocket(options: TownSocketOptions): TownSocketClient {
         }
         break;
       }
+      case 'weather_updated': {
+        if (msg.weather && typeof msg.weather === 'object') {
+          options.onWeatherUpdated?.(msg.weather as TownWeatherState);
+        }
+        break;
+      }
+      case 'market_updated': {
+        options.onMarketUpdated?.({
+          action: typeof msg.action === 'string' ? msg.action : undefined,
+          listingId: typeof msg.listingId === 'number' ? msg.listingId : undefined,
+        });
+        break;
+      }
       case 'wallet_updated': {
         if (typeof msg.coins === 'number' && typeof msg.delta === 'number') {
           options.onWalletUpdated?.({
             coins: msg.coins,
             delta: msg.delta,
             note: typeof msg.note === 'string' ? msg.note : '',
+            source: typeof msg.source === 'string' ? msg.source : undefined,
           });
         }
         break;

@@ -1,5 +1,5 @@
-// 2D 像素艺术街区 Canvas 渲染器：星露谷物语手绘像素精灵 + 无缝地表纹理 + Y 轴纵深遮挡 + 温暖日/夜景氛围
-import type { TownBillboardSlot } from '@/api/client';
+// 2D 像素艺术街区 Canvas 渲染器：星露谷物语手绘像素精灵 + 无缝地表纹理 + 四时段光影 + 动态天气 + Y 轴纵深遮挡
+import type { TownBillboardSlot, TownTimePeriod, TownWeatherState } from '@/api/client';
 import {
   AVENUE,
   AXIS,
@@ -11,6 +11,7 @@ import {
   GROUND,
   INTERACTIVE_SPOTS,
   PARK_POND,
+  POND_FISHING_PIER,
   STREETLIGHTS,
   STREET_PROPS,
   TOWN_H,
@@ -22,6 +23,7 @@ import {
   type StreetPropDef,
   type TreeDef,
 } from './townMap';
+import { TOWN_TIME_PERIODS, TownWeatherLayer } from './townEnvironment';
 import type { TownDir } from './townSocket';
 import { drawStardewAvatar, getAvatarOverlayTopOffset } from './townAvatar';
 import { TownSpriteBank, type TownSpriteKey } from './townSprites';
@@ -65,8 +67,15 @@ export interface CoinFloat {
   expiresAt: number;
 }
 
+export interface TownFishingAnimState {
+  active: boolean;
+  phase: 'idle' | 'waiting' | 'biting' | 'caught';
+  playerId: string;
+}
+
 export interface TownRenderFrame {
-  theme: 'dark' | 'light';
+  period: TownTimePeriod;
+  weather: TownWeatherState | null;
   now: number;
   camX: number;
   camY: number;
@@ -79,6 +88,7 @@ export interface TownRenderFrame {
   chatBubbles: ReadonlyMap<string, ChatBubble>;
   emoteBubbles: ReadonlyMap<string, EmoteBubble>;
   coinFloats: readonly CoinFloat[];
+  fishingAnim?: TownFishingAnimState | null;
   onVisibleActiveBillboard?: (slotId: string) => void;
 }
 
@@ -102,6 +112,8 @@ const SPOT_GLYPH: Record<InteractiveSpot['kind'], string> = {
   notices: '✎',
   shop: '◆',
   job: '✦',
+  fishing: '⚓',
+  market: '◈',
 };
 
 interface BuildingSpriteSpec {
@@ -292,6 +304,7 @@ interface DepthItem {
 
 export class TownRenderer {
   private readonly sprites = new TownSpriteBank();
+  private readonly weatherLayer = new TownWeatherLayer();
   private bgCanvas: HTMLCanvasElement | null = null;
   private bgTheme: 'dark' | 'light' | null = null;
   private bgTileVersion = -1;
@@ -309,9 +322,11 @@ export class TownRenderer {
   }
 
   render(ctx: CanvasRenderingContext2D, frame: TownRenderFrame): void {
-    this.ensureBackground(frame.theme);
-    const { camX, camY, viewW, viewH, now, theme } = frame;
-    const isNight = theme === 'dark';
+    const pMeta = TOWN_TIME_PERIODS[frame.period];
+    const isNight = pMeta.useNightSprites;
+    const lightStrength = pMeta.lightStrength;
+    this.ensureBackground(isNight ? 'dark' : 'light');
+    const { camX, camY, viewW, viewH, now } = frame;
 
     // 1. 视口裁剪绘制离屏静态星露谷地表（60fps 零卡顿）
     if (this.bgCanvas) {
@@ -321,7 +336,7 @@ export class TownRenderer {
       const sh = Math.min(TOWN_H - sy, Math.ceil(viewH + 2));
       const dx = sx - camX;
       const dy = sy - camY;
-      ctx.fillStyle = isNight ? '#111b31' : '#7eb652';
+      ctx.fillStyle = pMeta.backdropColor;
       ctx.fillRect(0, 0, viewW, viewH);
       if (sw > 0 && sh > 0) {
         ctx.drawImage(this.bgCanvas, sx, sy, sw, sh, dx, dy, sw, sh);
@@ -331,9 +346,10 @@ export class TownRenderer {
     ctx.save();
     ctx.translate(-camX, -camY);
 
-    // 2. 动态池塘水面与地面互动光圈（始终在实体脚下）
+    // 2. 动态池塘水面、木质钓台木板与地面互动光圈（始终在实体脚下）
     this.drawPondAnim(ctx, now, isNight);
-    this.drawInteractiveGrounds(ctx, frame);
+    this.drawFishingPierDeck(ctx, isNight);
+    this.drawInteractiveGrounds(ctx, frame, isNight);
 
     // 3. 点击寻路目标涟漪
     if (frame.walkTarget && frame.walkTarget.until > now) {
@@ -363,7 +379,7 @@ export class TownRenderer {
       if (!inView(b.x - 40, b.y - 140, b.w + 80, b.h + 170)) continue;
       items.push({
         baseY: b.y + b.h,
-        draw: () => this.drawBuilding(ctx, b, isNight),
+        draw: () => this.drawBuilding(ctx, b, isNight, lightStrength),
       });
     }
 
@@ -395,7 +411,7 @@ export class TownRenderer {
       if (!inView(lamp.x - 30, lamp.y - 90, 60, 110)) continue;
       items.push({
         baseY: lamp.y,
-        draw: () => this.drawStreetlight(ctx, lamp, isNight),
+        draw: () => this.drawStreetlight(ctx, lamp, isNight, lightStrength),
       });
     }
 
@@ -411,8 +427,8 @@ export class TownRenderer {
       if (spot.kind === 'portal') continue;
       if (!inView(spot.x - 70, spot.y - 130, 140, 160)) continue;
       items.push({
-        baseY: spot.y + 8,
-        draw: () => this.drawSpotKiosk(ctx, spot, now, isNight),
+        baseY: spot.kind === 'fishing' ? POND_FISHING_PIER.y + 8 : spot.y + 8,
+        draw: () => this.drawSpotKiosk(ctx, spot, now, isNight, lightStrength),
       });
     }
 
@@ -442,17 +458,40 @@ export class TownRenderer {
     items.sort((a, b) => a.baseY - b.baseY);
     for (const item of items) item.draw();
 
-    // 5. 星露谷日景花瓣微尘 / 夜景暖光晕与萤火虫氛围层
-    if (isNight) {
-      this.drawNightAtmosphere(ctx, frame);
-    } else {
-      this.drawDayAtmosphere(ctx, camX, camY, viewW, viewH, now);
+    // 4.5 正在池塘垂钓时的鱼竿、钓线与水面浮漂波纹动画
+    if (frame.fishingAnim?.active) {
+      const fisher = frame.avatars.find((a) => a.id === frame.fishingAnim?.playerId);
+      if (fisher) {
+        this.drawFishingAction(ctx, fisher, frame.fishingAnim.phase, now, isNight);
+      }
     }
 
-    // 6. 地标指引标签置于柔和氛围之上，始终清晰可读
-    this.drawSpotLabels(ctx, frame);
+    // 5. 世界坐标内的雨滴水面/地面涟漪 + 四时段暖灯/萤火虫氛围层
+    this.weatherLayer.renderWorldEffects(
+      ctx,
+      frame.weather,
+      frame.period,
+      camX,
+      camY,
+      viewW,
+      viewH,
+      now,
+    );
 
-    // 7. 飘字特效（金币奖励）
+    if (lightStrength > 0.05) {
+      this.drawWarmLightAtmosphere(ctx, frame, lightStrength);
+    }
+
+    ctx.restore();
+
+    // 6. 视口级四时段天色光影 + 动态天气粒子（雨/雷/落英/云影/薄雾/暖阳光尘）
+    this.weatherLayer.renderScreenOverlay(ctx, frame.weather, frame.period, viewW, viewH, now);
+
+    // 7. 地标指引标签与飘字置于氛围之上，始终清晰可读
+    ctx.save();
+    ctx.translate(-camX, -camY);
+    this.drawSpotLabels(ctx, frame, isNight);
+
     for (const fl of frame.coinFloats) {
       const p = (now - fl.startedAt) / Math.max(1, fl.expiresAt - fl.startedAt);
       if (p < 0 || p > 1) continue;
@@ -949,6 +988,7 @@ export class TownRenderer {
     ctx: CanvasRenderingContext2D,
     b: BuildingDef,
     isNight: boolean,
+    lightStrength: number,
   ): void {
     const spec = BUILDING_SPECS[b.id];
     const sprite = spec ? this.sprites.get(spec.spriteKey, isNight) : null;
@@ -979,10 +1019,11 @@ export class TownRenderer {
       // 精灵主体（底边紧贴碰撞地基 b.y + b.h，屋顶自然向上超出以实现屋后 Y-Sorting 遮挡）
       ctx.drawImage(sprite, drawX, drawY, drawW, drawH);
 
-      // 夜景窗户与门廊暖金内发光（直接叠在建筑精灵上）
-      if (isNight) {
+      // 清晨/黄昏/夜景窗户与门廊暖金内发光（随 lightStrength 渐亮）
+      if (lightStrength > 0.08) {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = lightStrength;
         for (const light of spec.nightLights) {
           const lx = drawX + drawW * light.nx;
           const ly = drawY + drawH * light.ny;
@@ -1211,6 +1252,7 @@ export class TownRenderer {
     ctx: CanvasRenderingContext2D,
     lamp: { x: number; y: number },
     isNight: boolean,
+    lightStrength: number,
   ): void {
     ctx.fillStyle = isNight ? 'rgba(6, 10, 24, 0.30)' : 'rgba(47, 28, 22, 0.18)';
     ctx.beginPath();
@@ -1223,10 +1265,13 @@ export class TownRenderer {
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(sprite, Math.round(lamp.x - 10), Math.round(lamp.y - 60), 20, 62);
       ctx.restore();
-      if (isNight) {
+      if (lightStrength > 0.3) {
         // 灯头亮暖光核心
+        ctx.save();
+        ctx.globalAlpha = lightStrength;
         ctx.fillStyle = '#fffbeb';
         ctx.fillRect(lamp.x - 3.5, lamp.y - 52, 7, 7.5);
+        ctx.restore();
       }
       return;
     }
@@ -1315,9 +1360,12 @@ export class TownRenderer {
     }
   }
 
-  private drawInteractiveGrounds(ctx: CanvasRenderingContext2D, frame: TownRenderFrame): void {
-    const { now, nearby, theme, camX, camY, viewW, viewH } = frame;
-    const isNight = theme === 'dark';
+  private drawInteractiveGrounds(
+    ctx: CanvasRenderingContext2D,
+    frame: TownRenderFrame,
+    isNight: boolean,
+  ): void {
+    const { now, nearby, camX, camY, viewW, viewH } = frame;
 
     for (const spot of INTERACTIVE_SPOTS) {
       if (
@@ -1355,13 +1403,72 @@ export class TownRenderer {
     }
   }
 
-  /** 8 座星露谷风互动亭摊与打工点精灵 + 点歌台音符粒子 / 咖啡摊热气 */
+  /** 动物园池塘北岸木质钓台甲板（绘制在人物脚下） */
+  private drawFishingPierDeck(ctx: CanvasRenderingContext2D, isNight: boolean): void {
+    const p = POND_FISHING_PIER;
+    ctx.save();
+    // 池水下方投影
+    ctx.fillStyle = isNight ? 'rgba(6, 16, 32, 0.42)' : 'rgba(22, 56, 74, 0.32)';
+    roundRectPath(ctx, p.x + 3, p.y + 8, p.w, p.h + 4, 5);
+    ctx.fill();
+
+    // 浸入水中的木桩支撑
+    ctx.fillStyle = isNight ? '#3d281a' : '#6c4223';
+    for (const px of [p.x + 4, p.x + p.w - 10]) {
+      ctx.fillRect(px, p.y + p.h - 4, 6, 10);
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(px, p.y + p.h - 4, 6, 10);
+    }
+
+    // 主木板甲板（横向拼接橡木条）
+    ctx.fillStyle = isNight ? '#583b26' : '#a96e3c';
+    roundRectPath(ctx, p.x, p.y, p.w, p.h, 4);
+    ctx.fill();
+    for (let py = p.y + 4; py < p.y + p.h - 3; py += 7) {
+      ctx.fillStyle = isNight ? '#69472e' : '#bf8048';
+      ctx.fillRect(p.x + 2, py, p.w - 4, 4);
+      ctx.fillStyle = 'rgba(47, 28, 22, 0.35)';
+      ctx.fillRect(p.x + 2, py + 4, p.w - 4, 1.5);
+    }
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2;
+    roundRectPath(ctx, p.x, p.y, p.w, p.h, 4);
+    ctx.stroke();
+
+    // 四角系缆木桩与铁钉
+    for (const [cx, cy] of [
+      [p.x + 4, p.y + 4],
+      [p.x + p.w - 8, p.y + 4],
+      [p.x + 4, p.y + p.h - 8],
+      [p.x + p.w - 8, p.y + p.h - 8],
+    ]) {
+      ctx.fillStyle = isNight ? '#7a5234' : '#d6995b';
+      ctx.fillRect(cx, cy, 4, 4);
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx, cy, 4, 4);
+    }
+    ctx.restore();
+  }
+
+  /** 8 座星露谷风互动亭摊与打工点精灵 + 跳蚤集市摊位 + 湖畔钓台灯柱 */
   private drawSpotKiosk(
     ctx: CanvasRenderingContext2D,
     spot: InteractiveSpot,
     now: number,
     isNight: boolean,
+    lightStrength: number,
   ): void {
+    if (spot.kind === 'fishing') {
+      this.drawFishingPierProps(ctx, isNight, lightStrength);
+      return;
+    }
+    if (spot.kind === 'market') {
+      this.drawMarketStall(ctx, spot.x, spot.y, now, isNight, lightStrength);
+      return;
+    }
+
     const { x, y } = spot;
     const spec = KIOSK_SPECS[spot.id];
 
@@ -1428,9 +1535,274 @@ export class TownRenderer {
     ctx.stroke();
   }
 
-  private drawSpotLabels(ctx: CanvasRenderingContext2D, frame: TownRenderFrame): void {
-    const { now, nearby, theme, camX, camY, viewW, viewH } = frame;
-    const isNight = theme === 'dark';
+  /** 湖畔木质钓台上的渔具桶、系缆桩与暖光灯笼柱 */
+  private drawFishingPierProps(
+    ctx: CanvasRenderingContext2D,
+    isNight: boolean,
+    lightStrength: number,
+  ): void {
+    const p = POND_FISHING_PIER;
+    const lx = p.x - 10;
+    const ly = p.y + 6;
+    ctx.save();
+
+    // 左侧暖光渔夫灯柱
+    ctx.fillStyle = isNight ? '#4c321e' : '#7a4b27';
+    ctx.fillRect(lx - 2.5, ly - 38, 5, 40);
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(lx - 2.5, ly - 38, 5, 40);
+    // 横挑灯臂
+    ctx.fillRect(lx - 2, ly - 38, 13, 3.5);
+    ctx.strokeRect(lx - 2, ly - 38, 13, 3.5);
+    // 小铁艺灯笼
+    ctx.fillStyle = lightStrength > 0.2 ? '#fef08a' : '#e2d8c0';
+    ctx.fillRect(lx + 6, ly - 33, 7, 9);
+    ctx.strokeRect(lx + 6, ly - 33, 7, 9);
+
+    // 右侧木质鱼篓与斜靠鱼竿
+    const bx = p.x + p.w + 9;
+    const by = p.y + 8;
+    ctx.fillStyle = isNight ? '#5c4028' : '#b88248';
+    roundRectPath(ctx, bx - 8, by - 12, 16, 14, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(bx - 5, by - 10, 10, 3);
+    // 鱼竿斜靠
+    ctx.strokeStyle = isNight ? '#8a623c' : '#c68d4e';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(bx + 2, by - 2);
+    ctx.lineTo(bx + 16, by - 30);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /** 星露谷风跳蚤集市手绘像素摊位 */
+  private drawMarketStall(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    now: number,
+    isNight: boolean,
+    lightStrength: number,
+  ): void {
+    ctx.save();
+    // 地面阴影
+    ctx.fillStyle = isNight ? 'rgba(6, 10, 24, 0.36)' : 'rgba(47, 28, 22, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(x + 4, y + 6, 48, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 橡木立柱（后）
+    ctx.fillStyle = isNight ? '#4a2f1d' : '#7b4c28';
+    for (const px of [x - 38, x + 32]) {
+      ctx.fillRect(px, y - 56, 6, 58);
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(px, y - 56, 6, 58);
+    }
+
+    // 摊位木柜台与陈列品
+    ctx.fillStyle = isNight ? '#583823' : '#a86b38';
+    roundRectPath(ctx, x - 40, y - 24, 80, 28, 4);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // 柜台桌面高光
+    ctx.fillStyle = isNight ? '#724c30' : '#d29456';
+    ctx.fillRect(x - 42, y - 26, 84, 7);
+    ctx.strokeRect(x - 42, y - 26, 84, 7);
+
+    // 柜台前沿小木牌（“市”）
+    ctx.fillStyle = '#fef3c7';
+    roundRectPath(ctx, x - 14, y - 16, 28, 14, 3);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#9a3412';
+    ctx.font = 'bold 9.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('集市', x, y - 5.5);
+
+    // 桌上陈列的像素鱼获、古董瓷瓶、复古小帽
+    // 鱼筐
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.ellipse(x - 24, y - 29, 8, 4, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // 青花瓷瓶
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(x - 4, y - 36, 9, 10);
+    ctx.strokeRect(x - 4, y - 36, 9, 10);
+    ctx.fillStyle = '#2563eb';
+    ctx.fillRect(x - 2, y - 33, 5, 4);
+    // 金色怀表/奇物
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.arc(x + 22, y - 30, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 红白条纹星露谷帆布棚顶
+    const stripes = 6;
+    const roofX = x - 46;
+    const roofY = y - 68;
+    const roofW = 92;
+    const roofH = 22;
+    const sw = roofW / stripes;
+    for (let i = 0; i < stripes; i += 1) {
+      ctx.fillStyle =
+        i % 2 === 0
+          ? isNight
+            ? '#9a3412'
+            : '#e05a33'
+          : isNight
+            ? '#cbd5e1'
+            : '#fff7e6';
+      ctx.fillRect(roofX + i * sw, roofY, sw + 0.5, roofH);
+    }
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 2;
+    roundRectPath(ctx, roofX, roofY, roofW, roofH, 4);
+    ctx.stroke();
+
+    // 波浪花边下沿
+    for (let i = 0; i < stripes; i += 1) {
+      ctx.fillStyle =
+        i % 2 === 0
+          ? isNight
+            ? '#7c2d12'
+            : '#c2410c'
+          : isNight
+            ? '#94a3b8'
+            : '#f3e5c8';
+      ctx.beginPath();
+      ctx.arc(roofX + (i + 0.5) * sw, roofY + roofH, sw * 0.48, 0, Math.PI);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 棚下挂灯（黄昏/夜晚亮起暖光）
+    const sway = Math.sin(now * 0.003) * 1.5;
+    for (const lx of [x - 26, x + 26]) {
+      ctx.fillStyle = lightStrength > 0.2 ? '#fef08a' : '#f5deb3';
+      ctx.beginPath();
+      ctx.arc(lx + sway, roofY + roofH + 7, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /** 角色在池塘边垂钓时的鱼竿、钓线与水面浮漂波纹动画 */
+  private drawFishingAction(
+    ctx: CanvasRenderingContext2D,
+    fisher: RenderAvatar,
+    phase: 'idle' | 'waiting' | 'biting' | 'caught',
+    now: number,
+    isNight: boolean,
+  ): void {
+    const handX = fisher.x + 8;
+    const handY = fisher.y - 24;
+    // 浮漂落点始终落在动物园池塘水域内
+    const bobberBaseX = Math.max(
+      PARK_POND.x + 36,
+      Math.min(PARK_POND.x + PARK_POND.w - 36, fisher.x + 12),
+    );
+    const bobberBaseY = PARK_POND.y + 58;
+    const isBiting = phase === 'biting';
+    const bobOffset = isBiting
+      ? Math.sin(now * 0.045) * 4.5
+      : Math.sin(now * 0.005) * 1.8;
+    const bx = bobberBaseX + (isBiting ? Math.cos(now * 0.03) * 2.5 : 0);
+    const by = bobberBaseY + bobOffset;
+
+    const rodTipX = handX + 18;
+    const rodTipY = handY - 20 + (isBiting ? Math.sin(now * 0.04) * 3 : 0);
+
+    ctx.save();
+    // 竹制像素鱼竿
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 4.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(handX, handY);
+    ctx.lineTo(rodTipX, rodTipY);
+    ctx.stroke();
+    ctx.strokeStyle = '#d99a4e';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // 钓线（抛竿后连至浮漂）
+    if (phase !== 'idle') {
+      ctx.strokeStyle = isNight ? 'rgba(224, 242, 254, 0.78)' : 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(rodTipX, rodTipY);
+      const midX = (rodTipX + bx) * 0.5;
+      const midY = (rodTipY + by) * 0.5 + (isBiting ? 2 : 12);
+      ctx.quadraticCurveTo(midX, midY, bx, by);
+      ctx.stroke();
+
+      // 水面扩散波纹
+      const ringCount = isBiting ? 3 : 2;
+      for (let i = 0; i < ringCount; i += 1) {
+        const p = (now * (isBiting ? 0.0022 : 0.0009) + i / ringCount) % 1;
+        const rx = 5 + p * (isBiting ? 22 : 14);
+        const ry = rx * 0.46;
+        ctx.strokeStyle = isBiting
+          ? `rgba(254, 240, 138, ${(1 - p) * 0.88})`
+          : `rgba(224, 248, 255, ${(1 - p) * 0.65})`;
+        ctx.lineWidth = isBiting ? 1.8 : 1.2;
+        ctx.beginPath();
+        ctx.ellipse(bx, by + 2, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 红白浮漂
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(bx, by - 1, 3.6, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(bx, by - 1, 3.6, 0, Math.PI);
+      ctx.fill();
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(bx, by - 1, 3.6, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 咬钩感叹号提示
+      if (isBiting) {
+        ctx.font = 'bold 16px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = OUTLINE;
+        ctx.fillText('!', bx + 1, by - 13);
+        ctx.fillStyle = '#fde047';
+        ctx.fillText('!', bx, by - 14);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawSpotLabels(
+    ctx: CanvasRenderingContext2D,
+    frame: TownRenderFrame,
+    isNight: boolean,
+  ): void {
+    const { now, nearby, camX, camY, viewW, viewH } = frame;
     for (const spot of INTERACTIVE_SPOTS) {
       if (
         spot.x < camX - 110 ||
@@ -1446,8 +1818,15 @@ export class TownRenderer {
       ctx.font = 'bold 11.5px system-ui, sans-serif';
       const label = `${glyph} ${spot.label}`;
       const labelW = ctx.measureText(label).width + 18;
-      const lift = spot.kind === 'portal' ? 86 : (KIOSK_SPECS[spot.id]?.labelLift ?? 96);
-      const labelY = spot.y - lift;
+      const labelY =
+        spot.kind === 'fishing'
+          ? POND_FISHING_PIER.y + POND_FISHING_PIER.h + 10
+          : spot.y -
+            (spot.kind === 'portal'
+              ? 86
+              : spot.kind === 'market'
+                ? 96
+                : (KIOSK_SPECS[spot.id]?.labelLift ?? 96));
 
       ctx.fillStyle = isNight ? 'rgba(26, 20, 32, 0.92)' : 'rgba(255, 250, 238, 0.96)';
       roundRectPath(ctx, spot.x - labelW / 2, labelY + bob, labelW, 21, 10);
@@ -1840,41 +2219,14 @@ export class TownRenderer {
     }
   }
 
-  /** 星露谷日景氛围：轻盈飘落的樱花花瓣与暖阳微光尘埃 */
-  private drawDayAtmosphere(
+  /** 星露谷温馨光晕氛围（清晨微光 / 黄昏暖灯渐亮 / 夜晚全亮与草地萤火虫） */
+  private drawWarmLightAtmosphere(
     ctx: CanvasRenderingContext2D,
-    camX: number,
-    camY: number,
-    viewW: number,
-    viewH: number,
-    now: number,
+    frame: TownRenderFrame,
+    lightStrength: number,
   ): void {
-    ctx.save();
-    for (let i = 0; i < 16; i += 1) {
-      const seedX = (i * 197.3 + now * (0.018 + (i % 4) * 0.005)) % (viewW + 120);
-      const seedY = (i * 131.7 + now * (0.012 + (i % 3) * 0.004)) % (viewH + 120);
-      const px = camX + seedX - 60 + Math.sin(now * 0.002 + i) * 14;
-      const py = camY + seedY - 60 + Math.cos(now * 0.0017 + i) * 8;
-      if (i % 3 === 0) {
-        // 粉色花瓣
-        ctx.fillStyle = 'rgba(252, 206, 224, 0.78)';
-        ctx.fillRect(px, py, 4, 2.5);
-        ctx.fillStyle = 'rgba(255, 245, 248, 0.85)';
-        ctx.fillRect(px + 1, py, 2, 1.2);
-      } else {
-        // 暖阳微尘
-        const alpha = 0.24 + 0.16 * Math.sin(now * 0.003 + i * 1.7);
-        ctx.fillStyle = `rgba(255, 248, 205, ${alpha})`;
-        ctx.fillRect(px, py, 2.5, 2.5);
-      }
-    }
-    ctx.restore();
-  }
-
-  /** 星露谷温馨夜景氛围：路灯暖光晕 + 亭摊暖灯池 + 广告牌微光 + 草地萤火虫 */
-  private drawNightAtmosphere(ctx: CanvasRenderingContext2D, frame: TownRenderFrame): void {
-    const { camX, camY, viewW, viewH, now, slots } = frame;
-    const flicker = 0.92 + 0.08 * Math.sin(now * 0.0048);
+    const { camX, camY, viewW, viewH, now, slots, period } = frame;
+    const flicker = (0.92 + 0.08 * Math.sin(now * 0.0048)) * lightStrength;
 
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
@@ -1900,7 +2252,7 @@ export class TownRenderer {
       ctx.fill();
     }
 
-    // 2. 互动亭摊与地标暖光池
+    // 2. 互动亭摊与地标暖光池（含湖畔钓台渔灯 & 跳蚤集市挂灯）
     for (const spot of INTERACTIVE_SPOTS) {
       if (
         spot.x < camX - 100 ||
@@ -1910,14 +2262,19 @@ export class TownRenderer {
       ) {
         continue;
       }
-      const glowHex = KIOSK_SPECS[spot.id]?.glowColor ?? spot.color;
-      const gy = spot.kind === 'portal' ? spot.y : spot.y - 36;
-      const grad = ctx.createRadialGradient(spot.x, gy, 3, spot.x, gy, 68);
-      grad.addColorStop(0, hexAlpha(glowHex, 0.24 * flicker));
+      const glowHex =
+        spot.kind === 'fishing'
+          ? '#fde68a'
+          : spot.kind === 'market'
+            ? '#fb923c'
+            : (KIOSK_SPECS[spot.id]?.glowColor ?? spot.color);
+      const gy = spot.kind === 'portal' ? spot.y : spot.y - 34;
+      const grad = ctx.createRadialGradient(spot.x, gy, 3, spot.x, gy, 72);
+      grad.addColorStop(0, hexAlpha(glowHex, 0.28 * flicker));
       grad.addColorStop(1, hexAlpha(glowHex, 0));
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(spot.x, gy, 68, 0, Math.PI * 2);
+      ctx.arc(spot.x, gy, 72, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -1936,7 +2293,7 @@ export class TownRenderer {
       const cy = slot.y + slot.h / 2;
       const r = Math.max(slot.w, slot.h) * 0.72;
       const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, r);
-      grad.addColorStop(0, 'rgba(255, 224, 146, 0.16)');
+      grad.addColorStop(0, `rgba(255, 224, 146, ${0.18 * lightStrength})`);
       grad.addColorStop(1, 'rgba(255, 224, 146, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -1944,22 +2301,25 @@ export class TownRenderer {
       ctx.fill();
     }
 
-    // 4. 草地与公园萤火虫微光
-    for (let i = 0; i < 18; i += 1) {
-      const fx = 140 + ((i * 211 + 83) % (TOWN_W - 280)) + Math.sin(now * 0.0014 + i * 1.9) * 28;
-      const fy = 120 + ((i * 157 + 49) % (TOWN_H - 240)) + Math.cos(now * 0.0011 + i * 2.3) * 22;
-      if (fx < camX - 20 || fx > camX + viewW + 20 || fy < camY - 20 || fy > camY + viewH + 20) {
-        continue;
+    // 4. 黄昏与夜晚草地萤火虫微光
+    if (period === 'night' || period === 'dusk') {
+      const fireflyScale = period === 'night' ? 1 : 0.45;
+      for (let i = 0; i < 18; i += 1) {
+        const fx = 140 + ((i * 211 + 83) % (TOWN_W - 280)) + Math.sin(now * 0.0014 + i * 1.9) * 28;
+        const fy = 120 + ((i * 157 + 49) % (TOWN_H - 240)) + Math.cos(now * 0.0011 + i * 2.3) * 22;
+        if (fx < camX - 20 || fx > camX + viewW + 20 || fy < camY - 20 || fy > camY + viewH + 20) {
+          continue;
+        }
+        const blink = (0.25 + 0.75 * Math.max(0, Math.sin(now * 0.0036 + i * 2.7))) * fireflyScale;
+        const g = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, 11);
+        g.addColorStop(0, `rgba(218, 255, 130, ${0.85 * blink})`);
+        g.addColorStop(0.5, `rgba(182, 240, 96, ${0.28 * blink})`);
+        g.addColorStop(1, 'rgba(182, 240, 96, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 11, 0, Math.PI * 2);
+        ctx.fill();
       }
-      const blink = 0.25 + 0.75 * Math.max(0, Math.sin(now * 0.0036 + i * 2.7));
-      const g = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, 11);
-      g.addColorStop(0, `rgba(218, 255, 130, ${0.85 * blink})`);
-      g.addColorStop(0.5, `rgba(182, 240, 96, ${0.28 * blink})`);
-      g.addColorStop(1, 'rgba(182, 240, 96, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(fx, fy, 11, 0, Math.PI * 2);
-      ctx.fill();
     }
 
     ctx.restore();

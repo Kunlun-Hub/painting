@@ -27,7 +27,27 @@ import {
   TOWN_TRACKS,
   TOWN_WORLD,
 } from '../lib/townCatalog.js';
+import {
+  FISHING_CATEGORIES,
+  FISHING_RARITIES,
+  parseFishingGrade,
+  rollFishingCatch,
+  TOWN_FISHING_CATALOG,
+  TOWN_FISHING_COOLDOWN_SEC,
+  TOWN_FISHING_DAILY_LIMIT,
+  TOWN_MARKET_MAX_ACTIVE_LISTINGS,
+  TOWN_MARKET_MAX_PRICE,
+  TOWN_MARKET_MIN_PRICE,
+  type FishingCategory,
+  type FishingRarity,
+} from '../lib/townFishingCatalog.js';
 import { TownPresence } from '../lib/townPresence.js';
+import {
+  beijingTimePeriod,
+  isTownWeatherKind,
+  TOWN_WEATHER_CATALOG,
+  TownWeatherEngine,
+} from '../lib/townWeather.js';
 
 const TOWN_SHARP_OPTIONS = {
   limitInputPixels: 16_777_216,
@@ -134,6 +154,108 @@ interface TownLedgerRow {
   reason: string;
   ref_id: string | null;
   created_at: number;
+}
+
+interface InventoryItemRow {
+  id: number;
+  user_id: number;
+  item_key: string;
+  category: FishingCategory;
+  rarity: FishingRarity;
+  name: string;
+  icon: string;
+  description: string;
+  size_cm: number | null;
+  recycle_price: number;
+  status: 'owned' | 'listed' | 'sold' | 'recycled';
+  caught_weather: string | null;
+  caught_period: string | null;
+  created_at: number;
+  updated_at: number;
+  listing_id?: number | null;
+  listing_price?: number | null;
+  listing_note?: string | null;
+}
+
+interface MarketListingJoinRow {
+  id: number;
+  item_id: number;
+  seller_id: number;
+  seller_nickname: string;
+  price_coins: number;
+  note: string;
+  status: 'active' | 'sold' | 'cancelled';
+  buyer_id: number | null;
+  buyer_nickname: string | null;
+  created_at: number;
+  sold_at: number | null;
+  updated_at: number;
+  item_key: string;
+  category: FishingCategory;
+  rarity: FishingRarity;
+  name: string;
+  icon: string;
+  description: string;
+  size_cm: number | null;
+  recycle_price: number;
+  caught_weather: string | null;
+  caught_period: string | null;
+}
+
+const VALID_FISHING_CATEGORY_SET = new Set<string>(FISHING_CATEGORIES);
+const VALID_FISHING_RARITY_SET = new Set<string>(FISHING_RARITIES);
+const MARKET_PAGE_MAX = 50;
+
+function serializeInventoryItem(row: InventoryItemRow) {
+  return {
+    id: row.id,
+    item_key: row.item_key,
+    category: row.category,
+    rarity: row.rarity,
+    name: row.name,
+    icon: row.icon,
+    description: row.description,
+    size_cm: row.size_cm,
+    recycle_price: row.recycle_price,
+    status: row.status,
+    caught_weather: row.caught_weather,
+    caught_period: row.caught_period,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    listing_id: row.listing_id ?? null,
+    listing_price: row.listing_price ?? null,
+    listing_note: row.listing_note ?? null,
+  };
+}
+
+function serializeMarketListing(row: MarketListingJoinRow) {
+  return {
+    id: row.id,
+    item_id: row.item_id,
+    seller_id: row.seller_id,
+    seller_nickname: row.seller_nickname,
+    price_coins: row.price_coins,
+    note: row.note,
+    status: row.status,
+    buyer_id: row.buyer_id,
+    buyer_nickname: row.buyer_nickname,
+    created_at: row.created_at,
+    sold_at: row.sold_at,
+    updated_at: row.updated_at,
+    item: {
+      id: row.item_id,
+      item_key: row.item_key,
+      category: row.category,
+      rarity: row.rarity,
+      name: row.name,
+      icon: row.icon,
+      description: row.description,
+      size_cm: row.size_cm,
+      recycle_price: row.recycle_price,
+      caught_weather: row.caught_weather,
+      caught_period: row.caught_period,
+    },
+  };
 }
 
 const ADMIN_WALLET_DELTA_LIMIT = 1_000_000;
@@ -409,9 +531,19 @@ function loadSlotsWithActiveOrders(db: Db) {
 }
 
 export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
-  const presence = new TownPresence(app.log);
+  let presence: TownPresence | null = null;
+  const weatherEngine = new TownWeatherEngine({
+    onChange: (weather) => {
+      presence?.broadcastWeather(weather);
+    },
+  });
+  presence = new TownPresence(app.log, {
+    getWeather: () => weatherEngine.getCurrent(),
+  });
+  const activePresence = presence;
   app.addHook('onClose', async () => {
-    presence.close();
+    weatherEngine.stop();
+    activePresence.close();
   });
 
   // 启动时确保 18 块广告位存在（若数据库尚未完成迁移则跳过，首次请求再初始化）
@@ -462,6 +594,10 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
       serverTime: ts,
       world: TOWN_WORLD,
       onlineCount: presence.getOnlineCount(),
+      weather: weatherEngine.getCurrent(ts),
+      fishingCatalogCount: TOWN_FISHING_CATALOG.length,
+      fishingDailyLimit: TOWN_FISHING_DAILY_LIMIT,
+      fishingCooldownSec: TOWN_FISHING_COOLDOWN_SEC,
       slots,
       jukebox: {
         current: currentTrack,
@@ -1150,6 +1286,738 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // =========================================================================
+  // 池塘钓鱼、街区背包与玩家跳蚤市场
+  // =========================================================================
+
+  // ---------- 已登录接口：池塘抛竿钓鱼（权威掉落） ----------
+  app.post('/api/town/fishing/cast', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const grade = parseFishingGrade(body.grade);
+    const db = getDb();
+
+    const result = db.transaction(() => {
+      const ts = now();
+      const today = beijingDayKey(ts);
+      const weather = weatherEngine.getCurrent(ts);
+      const period = beijingTimePeriod(ts);
+
+      const lastRow = db
+        .prepare('SELECT MAX(created_at) AS last_at FROM town_fishing_logs WHERE user_id = ?')
+        .get(user.id) as { last_at: number | null };
+
+      if (lastRow.last_at != null) {
+        const remainMs = TOWN_FISHING_COOLDOWN_SEC * 1000 - (ts - lastRow.last_at);
+        if (remainMs > 0) {
+          const remainSec = Math.ceil(remainMs / 1000);
+          throw new ApiError(429, 'FISHING_COOLDOWN', `鱼漂还在回稳，请稍候 ${remainSec} 秒`, {
+            retry_after: remainSec,
+          });
+        }
+      }
+
+      const countRow = db
+        .prepare('SELECT COUNT(*) AS c FROM town_fishing_logs WHERE user_id = ? AND day_key = ?')
+        .get(user.id, today) as { c: number };
+
+      if (countRow.c >= TOWN_FISHING_DAILY_LIMIT) {
+        throw Errors.conflict(
+          `今日钓鱼已达上限（${TOWN_FISHING_DAILY_LIMIT} 竿），明天再来吧`,
+          'DAILY_FISHING_LIMIT',
+        );
+      }
+
+      const roll = rollFishingCatch({ weather: weather.kind, period, grade });
+
+      const prevRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt, MAX(size_cm) AS best_cm
+             FROM town_fishing_logs
+            WHERE user_id = ? AND item_key = ?`,
+        )
+        .get(user.id, roll.def.key) as { cnt: number; best_cm: number | null };
+
+      const isNewCatalog = prevRow.cnt === 0;
+      const isNewRecord =
+        roll.sizeCm != null && (prevRow.best_cm == null || roll.sizeCm > prevRow.best_cm);
+
+      const ins = db
+        .prepare(
+          `INSERT INTO town_inventory_items
+             (user_id, item_key, category, rarity, name, icon, description, size_cm, recycle_price,
+              status, caught_weather, caught_period, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'owned', ?, ?, ?, ?)`,
+        )
+        .run(
+          user.id,
+          roll.def.key,
+          roll.def.category,
+          roll.def.rarity,
+          roll.def.name,
+          roll.def.icon,
+          roll.def.description,
+          roll.sizeCm,
+          roll.recyclePrice,
+          weather.kind,
+          period,
+          ts,
+          ts,
+        );
+
+      db.prepare(
+        `INSERT INTO town_fishing_logs (user_id, item_key, category, rarity, size_cm, day_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(user.id, roll.def.key, roll.def.category, roll.def.rarity, roll.sizeCm, today, ts);
+
+      const item = db
+        .prepare('SELECT * FROM town_inventory_items WHERE id = ?')
+        .get(Number(ins.lastInsertRowid)) as InventoryItemRow;
+
+      return {
+        item: serializeInventoryItem(item),
+        isNewCatalog,
+        isNewRecord,
+        previousBestCm: prevRow.best_cm,
+        grade,
+        weather,
+        period,
+        fishingTodayCount: countRow.c + 1,
+        fishingRemaining: Math.max(0, TOWN_FISHING_DAILY_LIMIT - (countRow.c + 1)),
+        dailyLimit: TOWN_FISHING_DAILY_LIMIT,
+        cooldownSec: TOWN_FISHING_COOLDOWN_SEC,
+        nextCastAt: ts + TOWN_FISHING_COOLDOWN_SEC * 1000,
+      };
+    })();
+
+    return reply.send({ ok: true, ...result });
+  });
+
+  // ---------- 已登录接口：街区背包、图鉴与今日钓鱼状态 ----------
+  app.get('/api/town/inventory', async (request, reply) => {
+    const user = requireActive(request);
+    const db = getDb();
+    const ts = now();
+    const today = beijingDayKey(ts);
+
+    const rows = db
+      .prepare(
+        `SELECT i.*, l.id AS listing_id, l.price_coins AS listing_price, l.note AS listing_note
+           FROM town_inventory_items i
+           LEFT JOIN town_market_listings l
+             ON l.item_id = i.id AND l.status = 'active'
+          WHERE i.user_id = ?
+            AND i.status IN ('owned', 'listed')
+          ORDER BY i.created_at DESC, i.id DESC`,
+      )
+      .all(user.id) as InventoryItemRow[];
+
+    const logStats = db
+      .prepare(
+        `SELECT item_key, COUNT(*) AS caught_count, MAX(size_cm) AS best_size_cm
+           FROM town_fishing_logs
+          WHERE user_id = ?
+          GROUP BY item_key`,
+      )
+      .all(user.id) as Array<{
+      item_key: string;
+      caught_count: number;
+      best_size_cm: number | null;
+    }>;
+
+    const statsMap = new Map(logStats.map((s) => [s.item_key, s]));
+    const catalog = TOWN_FISHING_CATALOG.map((def) => {
+      const st = statsMap.get(def.key);
+      return {
+        key: def.key,
+        category: def.category,
+        rarity: def.rarity,
+        name: def.name,
+        icon: def.icon,
+        description: def.description,
+        minCm: def.minCm ?? null,
+        maxCm: def.maxCm ?? null,
+        basePrice: def.basePrice,
+        unlocked: Boolean(st && st.caught_count > 0),
+        caughtCount: st?.caught_count ?? 0,
+        bestSizeCm: st?.best_size_cm ?? null,
+      };
+    });
+
+    const todayRow = db
+      .prepare('SELECT COUNT(*) AS c FROM town_fishing_logs WHERE user_id = ? AND day_key = ?')
+      .get(user.id, today) as { c: number };
+
+    const lastRow = db
+      .prepare('SELECT MAX(created_at) AS last_at FROM town_fishing_logs WHERE user_id = ?')
+      .get(user.id) as { last_at: number | null };
+
+    const nextCastAt =
+      lastRow.last_at != null ? lastRow.last_at + TOWN_FISHING_COOLDOWN_SEC * 1000 : null;
+    const cooldownRemainingSec =
+      nextCastAt != null && nextCastAt > ts ? Math.ceil((nextCastAt - ts) / 1000) : 0;
+
+    return reply.send({
+      ok: true,
+      items: rows.map(serializeInventoryItem),
+      catalog,
+      unlockedCount: catalog.filter((c) => c.unlocked).length,
+      totalCount: catalog.length,
+      fishingTodayCount: todayRow.c,
+      fishingRemaining: Math.max(0, TOWN_FISHING_DAILY_LIMIT - todayRow.c),
+      dailyLimit: TOWN_FISHING_DAILY_LIMIT,
+      cooldownSec: TOWN_FISHING_COOLDOWN_SEC,
+      nextCastAt: cooldownRemainingSec > 0 ? nextCastAt : null,
+      cooldownRemainingSec,
+    });
+  });
+
+  // ---------- 已登录接口：单件物品一键回收换币（严格防并发双卖） ----------
+  app.post('/api/town/inventory/:id/recycle', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const id = parsePositiveInt((request.params as Record<string, unknown>).id, '物品ID');
+    const db = getDb();
+
+    const result = db.transaction(() => {
+      const ts = now();
+      const item = db
+        .prepare('SELECT * FROM town_inventory_items WHERE id = ? AND user_id = ?')
+        .get(id, user.id) as InventoryItemRow | undefined;
+      if (!item) throw Errors.notFound('背包物品不存在');
+
+      const upd = db
+        .prepare(
+          `UPDATE town_inventory_items
+              SET status = 'recycled', updated_at = ?
+            WHERE id = ? AND user_id = ? AND status = 'owned'`,
+        )
+        .run(ts, id, user.id);
+
+      if (upd.changes !== 1) {
+        throw Errors.conflict('该物品已回收、已上架集市或不可操作', 'ITEM_NOT_AVAILABLE');
+      }
+
+      const wallet = ensureWallet(db, user.id, ts);
+      const nextCoins = wallet.coins + item.recycle_price;
+      const nextTotal = wallet.total_earned + item.recycle_price;
+
+      db.prepare(
+        `UPDATE town_wallets
+            SET coins = ?, total_earned = ?, updated_at = ?
+          WHERE user_id = ?`,
+      ).run(nextCoins, nextTotal, ts, user.id);
+
+      db.prepare(
+        `INSERT INTO town_ledger (user_id, delta, balance_after, reason, ref_id, created_at)
+         VALUES (?, ?, ?, 'recycle_item', ?, ?)`,
+      ).run(user.id, item.recycle_price, nextCoins, String(item.id), ts);
+
+      return {
+        itemId: item.id,
+        itemName: item.name,
+        earned: item.recycle_price,
+        coins: nextCoins,
+        total_earned: nextTotal,
+      };
+    })();
+
+    return reply.send({ ok: true, ...result });
+  });
+
+  // ---------- 已登录接口：批量回收背包物品（按 ids 或 rarity） ----------
+  app.post('/api/town/inventory/recycle-batch', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+
+    let filterIds: number[] | null = null;
+    if (body.ids !== undefined) {
+      if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 200) {
+        throw Errors.badRequest('ids 必须为 1–200 个正整数 ID', 'INVALID_IDS');
+      }
+      const uniqueIds = new Set<number>();
+      for (const rawId of body.ids) {
+        if (typeof rawId !== 'number' || !Number.isSafeInteger(rawId) || rawId <= 0) {
+          throw Errors.badRequest('ids 包含非法物品 ID', 'INVALID_IDS');
+        }
+        uniqueIds.add(rawId);
+      }
+      filterIds = [...uniqueIds];
+    }
+
+    let filterRarity: FishingRarity | null = null;
+    if (body.rarity !== undefined && body.rarity !== null && body.rarity !== '') {
+      if (typeof body.rarity !== 'string' || !VALID_FISHING_RARITY_SET.has(body.rarity)) {
+        throw Errors.badRequest('无效的稀有度筛选', 'INVALID_RARITY');
+      }
+      filterRarity = body.rarity as FishingRarity;
+    }
+
+    if (!filterIds && !filterRarity) {
+      throw Errors.badRequest('请提供 ids 或 rarity 参数', 'INVALID_BATCH_PARAMS');
+    }
+
+    const db = getDb();
+    const result = db.transaction(() => {
+      const ts = now();
+      const conditions = ['user_id = ?', "status = 'owned'"];
+      const params: unknown[] = [user.id];
+
+      if (filterIds) {
+        conditions.push(`id IN (${filterIds.map(() => '?').join(', ')})`);
+        params.push(...filterIds);
+      }
+      if (filterRarity) {
+        conditions.push('rarity = ?');
+        params.push(filterRarity);
+      }
+
+      const targets = db
+        .prepare(`SELECT id, recycle_price FROM town_inventory_items WHERE ${conditions.join(' AND ')}`)
+        .all(...params) as Array<{ id: number; recycle_price: number }>;
+
+      if (targets.length === 0) {
+        throw Errors.badRequest('没有符合条件的可回收物品', 'NO_RECYCLABLE_ITEMS');
+      }
+
+      const targetIds = targets.map((t) => t.id);
+      const upd = db
+        .prepare(
+          `UPDATE town_inventory_items
+              SET status = 'recycled', updated_at = ?
+            WHERE user_id = ?
+              AND status = 'owned'
+              AND id IN (${targetIds.map(() => '?').join(', ')})`,
+        )
+        .run(ts, user.id, ...targetIds);
+
+      if (upd.changes !== targets.length) {
+        throw Errors.conflict('部分物品状态已变化，请刷新后重试', 'ITEM_NOT_AVAILABLE');
+      }
+
+      const earned = targets.reduce((sum, t) => sum + t.recycle_price, 0);
+      const wallet = ensureWallet(db, user.id, ts);
+      const nextCoins = wallet.coins + earned;
+      const nextTotal = wallet.total_earned + earned;
+
+      db.prepare(
+        `UPDATE town_wallets
+            SET coins = ?, total_earned = ?, updated_at = ?
+          WHERE user_id = ?`,
+      ).run(nextCoins, nextTotal, ts, user.id);
+
+      const refTag = filterRarity
+        ? `batch:${filterRarity}:${targets.length}`
+        : `batch:ids:${targets.length}`;
+      db.prepare(
+        `INSERT INTO town_ledger (user_id, delta, balance_after, reason, ref_id, created_at)
+         VALUES (?, ?, ?, 'recycle_item', ?, ?)`,
+      ).run(user.id, earned, nextCoins, refTag, ts);
+
+      return {
+        recycledCount: targets.length,
+        recycledIds: targetIds,
+        earned,
+        coins: nextCoins,
+        total_earned: nextTotal,
+      };
+    })();
+
+    return reply.send({ ok: true, ...result });
+  });
+
+  // ---------- 公开接口：浏览跳蚤市场在售挂单（游客免登录可用） ----------
+  app.get('/api/town/market', async (request, reply) => {
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    const category =
+      typeof query.category === 'string' && VALID_FISHING_CATEGORY_SET.has(query.category)
+        ? query.category
+        : '';
+    const rarity =
+      typeof query.rarity === 'string' && VALID_FISHING_RARITY_SET.has(query.rarity)
+        ? query.rarity
+        : '';
+    const sortRaw = typeof query.sort === 'string' ? query.sort : 'newest';
+    const keyword = typeof query.q === 'string' ? cleanText(query.q, 40) : '';
+    const mine = query.mine === '1' || query.mine === 'true';
+
+    const rawPage = Number.parseInt(String(query.page ?? '1'), 10);
+    const rawSize = Number.parseInt(String(query.size ?? '24'), 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const size =
+      Number.isFinite(rawSize) && rawSize > 0 ? Math.min(rawSize, MARKET_PAGE_MAX) : 24;
+    const offset = (page - 1) * size;
+
+    const viewer = currentUser(request);
+    const activeViewer = viewer && viewer.status === 'active' ? viewer : null;
+
+    if (mine && !activeViewer) {
+      return reply.send({
+        ok: true,
+        page,
+        size,
+        total: 0,
+        items: [],
+        recentSold: [],
+      });
+    }
+
+    const conditions = ["l.status = 'active'", "i.status = 'listed'"];
+    const params: unknown[] = [];
+
+    if (mine && activeViewer) {
+      conditions.push('l.seller_id = ?');
+      params.push(activeViewer.id);
+    }
+    if (category) {
+      conditions.push('i.category = ?');
+      params.push(category);
+    }
+    if (rarity) {
+      conditions.push('i.rarity = ?');
+      params.push(rarity);
+    }
+    if (keyword) {
+      conditions.push('(i.name LIKE ? OR l.note LIKE ? OR l.seller_nickname LIKE ?)');
+      params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
+    }
+
+    let orderSql = 'l.created_at DESC, l.id DESC';
+    if (sortRaw === 'price_asc') {
+      orderSql = 'l.price_coins ASC, l.id DESC';
+    } else if (sortRaw === 'price_desc') {
+      orderSql = 'l.price_coins DESC, l.id DESC';
+    } else if (sortRaw === 'rarity') {
+      orderSql = `CASE i.rarity
+        WHEN 'legendary' THEN 5
+        WHEN 'epic' THEN 4
+        WHEN 'rare' THEN 3
+        WHEN 'uncommon' THEN 2
+        ELSE 1 END DESC, l.created_at DESC, l.id DESC`;
+    }
+
+    const where = `WHERE ${conditions.join(' AND ')}`;
+    const db = getDb();
+
+    const total = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c
+             FROM town_market_listings l
+             JOIN town_inventory_items i ON i.id = l.item_id
+             ${where}`,
+        )
+        .get(...params) as { c: number }
+    ).c;
+
+    const rows = db
+      .prepare(
+        `SELECT l.*,
+                i.item_key, i.category, i.rarity, i.name, i.icon, i.description,
+                i.size_cm, i.recycle_price, i.caught_weather, i.caught_period
+           FROM town_market_listings l
+           JOIN town_inventory_items i ON i.id = l.item_id
+           ${where}
+          ORDER BY ${orderSql}
+          LIMIT ? OFFSET ?`,
+      )
+      .all(...params, size, offset) as MarketListingJoinRow[];
+
+    let recentSold: ReturnType<typeof serializeMarketListing>[] = [];
+    if (mine && activeViewer) {
+      const soldRows = db
+        .prepare(
+          `SELECT l.*,
+                  i.item_key, i.category, i.rarity, i.name, i.icon, i.description,
+                  i.size_cm, i.recycle_price, i.caught_weather, i.caught_period
+             FROM town_market_listings l
+             JOIN town_inventory_items i ON i.id = l.item_id
+            WHERE l.seller_id = ? AND l.status = 'sold'
+            ORDER BY l.sold_at DESC, l.id DESC
+            LIMIT 20`,
+        )
+        .all(activeViewer.id) as MarketListingJoinRow[];
+      recentSold = soldRows.map(serializeMarketListing);
+    }
+
+    return reply.send({
+      ok: true,
+      page,
+      size,
+      total,
+      items: rows.map(serializeMarketListing),
+      recentSold,
+    });
+  });
+
+  // ---------- 已登录接口：上架背包物品到跳蚤市场 ----------
+  app.post('/api/town/market/listings', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+
+    const itemId = parsePositiveInt(body.item_id, '物品ID');
+    const rawPrice = body.price_coins;
+    if (
+      typeof rawPrice !== 'number' ||
+      !Number.isSafeInteger(rawPrice) ||
+      rawPrice < TOWN_MARKET_MIN_PRICE ||
+      rawPrice > TOWN_MARKET_MAX_PRICE
+    ) {
+      throw Errors.badRequest(
+        `售价必须是 ${TOWN_MARKET_MIN_PRICE} 至 ${TOWN_MARKET_MAX_PRICE} 之间的整数`,
+        'INVALID_PRICE',
+      );
+    }
+    const note = cleanText(body.note, 60);
+
+    const db = getDb();
+    const listing = db.transaction(() => {
+      const ts = now();
+      const activeCount = (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS c FROM town_market_listings WHERE seller_id = ? AND status = 'active'",
+          )
+          .get(user.id) as { c: number }
+      ).c;
+
+      if (activeCount >= TOWN_MARKET_MAX_ACTIVE_LISTINGS) {
+        throw Errors.conflict(
+          `同时上架摊位最多 ${TOWN_MARKET_MAX_ACTIVE_LISTINGS} 件，请先下架或等待售出`,
+          'MARKET_LISTING_LIMIT',
+        );
+      }
+
+      const item = db
+        .prepare('SELECT * FROM town_inventory_items WHERE id = ? AND user_id = ?')
+        .get(itemId, user.id) as InventoryItemRow | undefined;
+      if (!item) throw Errors.notFound('背包物品不存在');
+
+      const upd = db
+        .prepare(
+          `UPDATE town_inventory_items
+              SET status = 'listed', updated_at = ?
+            WHERE id = ? AND user_id = ? AND status = 'owned'`,
+        )
+        .run(ts, itemId, user.id);
+
+      if (upd.changes !== 1) {
+        throw Errors.conflict('该物品已上架、已售出或已回收', 'ITEM_NOT_AVAILABLE');
+      }
+
+      const ins = db
+        .prepare(
+          `INSERT INTO town_market_listings
+             (item_id, seller_id, seller_nickname, price_coins, note, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+        )
+        .run(itemId, user.id, user.nickname, rawPrice, note, ts, ts);
+
+      const row = db
+        .prepare(
+          `SELECT l.*,
+                  i.item_key, i.category, i.rarity, i.name, i.icon, i.description,
+                  i.size_cm, i.recycle_price, i.caught_weather, i.caught_period
+             FROM town_market_listings l
+             JOIN town_inventory_items i ON i.id = l.item_id
+            WHERE l.id = ?`,
+        )
+        .get(Number(ins.lastInsertRowid)) as MarketListingJoinRow;
+
+      return serializeMarketListing(row);
+    })();
+
+    presence.broadcastMarketUpdated({ action: 'listed', listingId: listing.id });
+    return reply.send({ ok: true, listing });
+  });
+
+  // ---------- 已登录接口：卖家下架自己的在售挂单 ----------
+  app.post('/api/town/market/listings/:id/cancel', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const id = parsePositiveInt((request.params as Record<string, unknown>).id, '挂单ID');
+    const db = getDb();
+
+    const result = db.transaction(() => {
+      const ts = now();
+      const listing = db
+        .prepare('SELECT * FROM town_market_listings WHERE id = ?')
+        .get(id) as
+        | { id: number; item_id: number; seller_id: number; status: string }
+        | undefined;
+
+      if (!listing) throw Errors.notFound('集市挂单不存在');
+      if (listing.seller_id !== user.id) {
+        throw Errors.forbidden('只能下架自己发布的摊位物品');
+      }
+
+      const upd = db
+        .prepare(
+          `UPDATE town_market_listings
+              SET status = 'cancelled', updated_at = ?
+            WHERE id = ? AND seller_id = ? AND status = 'active'`,
+        )
+        .run(ts, id, user.id);
+
+      if (upd.changes !== 1) {
+        throw Errors.conflict('该挂单已售出或已下架', 'LISTING_NOT_ACTIVE');
+      }
+
+      db.prepare(
+        `UPDATE town_inventory_items
+            SET status = 'owned', updated_at = ?
+          WHERE id = ? AND user_id = ? AND status = 'listed'`,
+      ).run(ts, listing.item_id, user.id);
+
+      return { listingId: id, itemId: listing.item_id };
+    })();
+
+    presence.broadcastMarketUpdated({ action: 'cancelled', listingId: result.listingId });
+    return reply.send({ ok: true, ...result });
+  });
+
+  // ---------- 已登录接口：原子购买跳蚤市场挂单（杜绝自买与并发双买） ----------
+  app.post('/api/town/market/listings/:id/buy', async (request, reply) => {
+    assertCsrf(request);
+    const user = requireActive(request);
+    const id = parsePositiveInt((request.params as Record<string, unknown>).id, '挂单ID');
+    const db = getDb();
+
+    const txResult = db.transaction(() => {
+      const ts = now();
+      const listing = db
+        .prepare(
+          `SELECT l.*,
+                  i.name AS item_name, i.icon AS item_icon
+             FROM town_market_listings l
+             JOIN town_inventory_items i ON i.id = l.item_id
+            WHERE l.id = ?`,
+        )
+        .get(id) as
+        | {
+            id: number;
+            item_id: number;
+            seller_id: number;
+            seller_nickname: string;
+            price_coins: number;
+            status: string;
+            item_name: string;
+            item_icon: string;
+          }
+        | undefined;
+
+      if (!listing) throw Errors.notFound('集市挂单不存在');
+      if (listing.seller_id === user.id) {
+        throw Errors.badRequest('不能购买自己上架的物品', 'CANNOT_BUY_OWN_LISTING');
+      }
+      if (listing.status !== 'active') {
+        throw Errors.conflict('该物品已售出或已下架', 'LISTING_NOT_ACTIVE');
+      }
+
+      const buyerWallet = ensureWallet(db, user.id, ts);
+      if (buyerWallet.coins < listing.price_coins) {
+        throw Errors.badRequest(
+          `街区币不足，该物品售价 ${listing.price_coins} 币`,
+          'INSUFFICIENT_COINS',
+        );
+      }
+
+      // 关键条件更新：仅当 status='active' 时成交，彻底杜绝并发双买
+      const soldUpd = db
+        .prepare(
+          `UPDATE town_market_listings
+              SET status = 'sold', buyer_id = ?, buyer_nickname = ?, sold_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'active'`,
+        )
+        .run(user.id, user.nickname, ts, ts, id);
+
+      if (soldUpd.changes !== 1) {
+        throw Errors.conflict('手慢一步，该物品刚刚被其他居民买走了', 'LISTING_ALREADY_SOLD');
+      }
+
+      // 扣买家币（带余额防负条件）
+      const buyerDeduct = db
+        .prepare(
+          `UPDATE town_wallets
+              SET coins = coins - ?, updated_at = ?
+            WHERE user_id = ? AND coins >= ?`,
+        )
+        .run(listing.price_coins, ts, user.id, listing.price_coins);
+
+      if (buyerDeduct.changes !== 1) {
+        throw Errors.badRequest('街区币不足', 'INSUFFICIENT_COINS');
+      }
+
+      const buyerNextCoins = buyerWallet.coins - listing.price_coins;
+      db.prepare(
+        `INSERT INTO town_ledger (user_id, delta, balance_after, reason, ref_id, created_at)
+         VALUES (?, ?, ?, 'market_buy', ?, ?)`,
+      ).run(user.id, -listing.price_coins, buyerNextCoins, String(listing.id), ts);
+
+      // 给卖家加币
+      const sellerWallet = ensureWallet(db, listing.seller_id, ts);
+      const sellerNextCoins = sellerWallet.coins + listing.price_coins;
+      const sellerNextTotal = sellerWallet.total_earned + listing.price_coins;
+      db.prepare(
+        `UPDATE town_wallets
+            SET coins = ?, total_earned = ?, updated_at = ?
+          WHERE user_id = ?`,
+      ).run(sellerNextCoins, sellerNextTotal, ts, listing.seller_id);
+
+      db.prepare(
+        `INSERT INTO town_ledger (user_id, delta, balance_after, reason, ref_id, created_at)
+         VALUES (?, ?, ?, 'market_sell', ?, ?)`,
+      ).run(listing.seller_id, listing.price_coins, sellerNextCoins, String(listing.id), ts);
+
+      // 物品归属权原子转移给买家并恢复 owned
+      const transfer = db
+        .prepare(
+          `UPDATE town_inventory_items
+              SET user_id = ?, status = 'owned', updated_at = ?
+            WHERE id = ? AND status = 'listed'`,
+        )
+        .run(user.id, ts, listing.item_id);
+
+      if (transfer.changes !== 1) {
+        throw Errors.conflict('物品状态异常，交易已取消', 'ITEM_NOT_AVAILABLE');
+      }
+
+      return {
+        listingId: listing.id,
+        itemId: listing.item_id,
+        itemName: listing.item_name,
+        itemIcon: listing.item_icon,
+        priceCoins: listing.price_coins,
+        sellerId: listing.seller_id,
+        sellerNickname: listing.seller_nickname,
+        sellerCoins: sellerNextCoins,
+        coins: buyerNextCoins,
+      };
+    })();
+
+    presence.notifyWalletUpdated(
+      txResult.sellerId,
+      txResult.sellerCoins,
+      txResult.priceCoins,
+      `集市售出「${txResult.itemName}」给 ${user.nickname}`,
+      'market_sell',
+    );
+    presence.broadcastMarketUpdated({ action: 'sold', listingId: txResult.listingId });
+
+    return reply.send({
+      ok: true,
+      listingId: txResult.listingId,
+      itemId: txResult.itemId,
+      itemName: txResult.itemName,
+      itemIcon: txResult.itemIcon,
+      priceCoins: txResult.priceCoins,
+      coins: txResult.coins,
+    });
+  });
+
+  // =========================================================================
   // 管理后台接口（requireAdmin + assertCsrf）
   // =========================================================================
 
@@ -1217,11 +2085,46 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
         totalClicks: agg.total_clicks,
         ctr,
       },
+      weather: weatherEngine.getCurrent(ts),
+      weatherCatalog: TOWN_WEATHER_CATALOG,
       slots,
       pendingOrders: pendingOrders.map(serializeOrder),
       recentOrders: recentOrders.map(serializeOrder),
       notices,
     });
+  });
+
+  // ---------- 管理员手动切换全街区动态天气 ----------
+  app.post('/api/admin/town/weather', async (request, reply) => {
+    assertCsrf(request);
+    const admin = requireAdmin(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+
+    if (!isTownWeatherKind(body.kind)) {
+      throw Errors.badRequest('不支持的天气类型', 'INVALID_WEATHER');
+    }
+
+    const rawDuration = body.duration_minutes ?? 10;
+    const durationMin =
+      typeof rawDuration === 'number'
+        ? rawDuration
+        : Number.parseInt(String(rawDuration), 10);
+    if (!Number.isFinite(durationMin) || durationMin < 1 || durationMin > 60) {
+      throw Errors.badRequest('持续分钟数需在 1 至 60 之间', 'INVALID_DURATION');
+    }
+
+    const weather = weatherEngine.setWeather(body.kind, Math.round(durationMin));
+
+    writeAudit({
+      actorId: admin.id,
+      action: 'admin.town.weather.set',
+      targetType: 'town_weather',
+      targetId: weather.kind,
+      detail: { label: weather.label, durationMinutes: Math.round(durationMin), endsAt: weather.endsAt },
+      ip: request.ip,
+    });
+
+    return reply.send({ ok: true, weather });
   });
 
   // ---------- 管理员直投商业/官方广告 ----------

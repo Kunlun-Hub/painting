@@ -404,11 +404,144 @@ export interface TownJukeboxEntry {
   created_at: number;
 }
 
+export type TownWeatherKind = 'sunny' | 'breezy' | 'cloudy' | 'rain' | 'storm' | 'fog';
+export type TownTimePeriod = 'dawn' | 'day' | 'dusk' | 'night';
+
+export interface TownWeatherState {
+  kind: TownWeatherKind;
+  label: string;
+  icon: string;
+  startedAt: number;
+  endsAt: number;
+  durationMs: number;
+  fishingBonusText: string;
+}
+
+export interface TownWeatherMeta {
+  kind: TownWeatherKind;
+  label: string;
+  icon: string;
+  minMinutes: number;
+  maxMinutes: number;
+  weight: number;
+  fishingBonusText: string;
+}
+
+export type TownFishingCategory = 'fish' | 'apparel' | 'antique' | 'curio';
+export type TownFishingRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+export type TownFishingGrade = 'normal' | 'good' | 'perfect';
+
+export interface TownInventoryItem {
+  id: number;
+  item_key: string;
+  category: TownFishingCategory;
+  rarity: TownFishingRarity;
+  name: string;
+  icon: string;
+  description: string;
+  size_cm: number | null;
+  recycle_price: number;
+  status: 'owned' | 'listed' | 'sold' | 'recycled';
+  caught_weather: string | null;
+  caught_period: string | null;
+  created_at: number;
+  updated_at: number;
+  listing_id?: number | null;
+  listing_price?: number | null;
+  listing_note?: string | null;
+}
+
+export interface TownFishingCatalogEntry {
+  key: string;
+  category: TownFishingCategory;
+  rarity: TownFishingRarity;
+  name: string;
+  icon: string;
+  description: string;
+  minCm: number | null;
+  maxCm: number | null;
+  basePrice: number;
+  unlocked: boolean;
+  caughtCount: number;
+  bestSizeCm: number | null;
+}
+
+export interface TownFishingCastResponse {
+  ok: true;
+  item: TownInventoryItem;
+  isNewCatalog: boolean;
+  isNewRecord: boolean;
+  previousBestCm: number | null;
+  grade: TownFishingGrade;
+  weather: TownWeatherState;
+  period: TownTimePeriod;
+  fishingTodayCount: number;
+  fishingRemaining: number;
+  dailyLimit: number;
+  cooldownSec: number;
+  nextCastAt: number;
+}
+
+export interface TownInventoryResponse {
+  ok: true;
+  items: TownInventoryItem[];
+  catalog: TownFishingCatalogEntry[];
+  unlockedCount: number;
+  totalCount: number;
+  fishingTodayCount: number;
+  fishingRemaining: number;
+  dailyLimit: number;
+  cooldownSec: number;
+  nextCastAt: number | null;
+  cooldownRemainingSec: number;
+}
+
+export interface TownMarketListing {
+  id: number;
+  item_id: number;
+  seller_id: number;
+  seller_nickname: string;
+  price_coins: number;
+  note: string;
+  status: 'active' | 'sold' | 'cancelled';
+  buyer_id: number | null;
+  buyer_nickname: string | null;
+  created_at: number;
+  sold_at: number | null;
+  updated_at: number;
+  item: {
+    id: number;
+    item_key: string;
+    category: TownFishingCategory;
+    rarity: TownFishingRarity;
+    name: string;
+    icon: string;
+    description: string;
+    size_cm: number | null;
+    recycle_price: number;
+    caught_weather: string | null;
+    caught_period: string | null;
+  };
+}
+
+export interface TownMarketListResponse {
+  ok: true;
+  page: number;
+  size: number;
+  total: number;
+  items: TownMarketListing[];
+  recentSold: TownMarketListing[];
+}
+
 export interface TownBootstrapResponse {
   ok: true;
   serverTime: number;
   world: { width: number; height: number; spawnX: number; spawnY: number };
   onlineCount: number;
+  weather: TownWeatherState;
+  fishingCatalogCount: number;
+  fishingDailyLimit: number;
+  fishingCooldownSec: number;
   slots: TownBillboardSlot[];
   jukebox: {
     current: TownJukeboxEntry | null;
@@ -458,6 +591,8 @@ export interface AdminTownOverviewResponse {
     totalClicks: number;
     ctr: number;
   };
+  weather: TownWeatherState;
+  weatherCatalog: TownWeatherMeta[];
   slots: TownBillboardSlot[];
   pendingOrders: TownBillboardOrder[];
   recentOrders: TownBillboardOrder[];
@@ -898,6 +1033,83 @@ export const api = {
         `/api/town/billboards/${encodeURIComponent(slotId)}/click`,
         { method: 'POST', body: '{}' },
       ),
+
+    fishingCast: (grade: TownFishingGrade = 'normal') =>
+      request<TownFishingCastResponse>('/api/town/fishing/cast', {
+        method: 'POST',
+        body: JSON.stringify({ grade }),
+      }),
+
+    inventory: () => request<TownInventoryResponse>('/api/town/inventory'),
+
+    recycleItem: (id: number) =>
+      request<{
+        ok: true;
+        itemId: number;
+        itemName: string;
+        earned: number;
+        coins: number;
+        total_earned: number;
+      }>(`/api/town/inventory/${id}/recycle`, { method: 'POST', body: '{}' }),
+
+    recycleBatch: (input: { ids?: number[]; rarity?: TownFishingRarity }) =>
+      request<{
+        ok: true;
+        recycledCount: number;
+        recycledIds: number[];
+        earned: number;
+        coins: number;
+        total_earned: number;
+      }>('/api/town/inventory/recycle-batch', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+
+    market: (
+      input: {
+        category?: string;
+        rarity?: string;
+        sort?: string;
+        q?: string;
+        mine?: boolean;
+        page?: number;
+        size?: number;
+      } = {},
+    ) => {
+      const params = new URLSearchParams();
+      if (input.category) params.set('category', input.category);
+      if (input.rarity) params.set('rarity', input.rarity);
+      if (input.sort) params.set('sort', input.sort);
+      if (input.q) params.set('q', input.q);
+      if (input.mine) params.set('mine', '1');
+      if (input.page) params.set('page', String(input.page));
+      if (input.size) params.set('size', String(input.size));
+      const qs = params.toString();
+      return request<TownMarketListResponse>(`/api/town/market${qs ? `?${qs}` : ''}`);
+    },
+
+    createMarketListing: (input: { item_id: number; price_coins: number; note?: string }) =>
+      request<{ ok: true; listing: TownMarketListing }>('/api/town/market/listings', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+
+    cancelMarketListing: (id: number) =>
+      request<{ ok: true; listingId: number; itemId: number }>(
+        `/api/town/market/listings/${id}/cancel`,
+        { method: 'POST', body: '{}' },
+      ),
+
+    buyMarketListing: (id: number) =>
+      request<{
+        ok: true;
+        listingId: number;
+        itemId: number;
+        itemName: string;
+        itemIcon: string;
+        priceCoins: number;
+        coins: number;
+      }>(`/api/town/market/listings/${id}/buy`, { method: 'POST', body: '{}' }),
   },
 
   admin: {
@@ -1049,6 +1261,12 @@ export const api = {
           delta: number;
           note: string | null;
         }>(`/api/admin/town/wallets/${userId}/adjust`, {
+          method: 'POST',
+          body: JSON.stringify(input),
+        }),
+
+      setWeather: (input: { kind: TownWeatherKind; duration_minutes: number }) =>
+        request<{ ok: true; weather: TownWeatherState }>('/api/admin/town/weather', {
           method: 'POST',
           body: JSON.stringify(input),
         }),

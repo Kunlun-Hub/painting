@@ -7,6 +7,7 @@ import { isRequestOriginAllowed } from './csrf.js';
 import { currentUser } from './session.js';
 import { now } from './time.js';
 import { TOWN_EMOTE_KEYS, TOWN_WORLD } from './townCatalog.js';
+import type { TownWeatherState } from './townWeather.js';
 
 const WS_OPEN = 1;
 const MAX_CLIENTS = 120;
@@ -158,8 +159,13 @@ export class TownPresence {
   private dirty = false;
   private readonly broadcastTimer: NodeJS.Timeout;
   private readonly sweepTimer: NodeJS.Timeout;
+  private readonly getWeather?: () => TownWeatherState;
 
-  constructor(private readonly log: FastifyBaseLogger) {
+  constructor(
+    private readonly log: FastifyBaseLogger,
+    options: { getWeather?: () => TownWeatherState } = {},
+  ) {
+    this.getWeather = options.getWeather;
     this.broadcastTimer = setInterval(() => this.broadcastStates(), STATE_BROADCAST_INTERVAL);
     this.broadcastTimer.unref();
     this.sweepTimer = setInterval(() => this.sweepIdle(), 15_000);
@@ -286,6 +292,7 @@ export class TownPresence {
       self: { ...client.player },
       players: this.residentPlayers(client.id),
       onlineCount: this.clients.size,
+      ...(this.getWeather ? { weather: this.getWeather() } : {}),
     });
 
     if (!client.isGuest) {
@@ -356,8 +363,24 @@ export class TownPresence {
     this.broadcastAll({ type: 'notice_added', notice });
   }
 
+  /** 广播全街区动态天气变更 */
+  broadcastWeather(weather: TownWeatherState): void {
+    this.broadcastAll({ type: 'weather_updated', weather });
+  }
+
+  /** 广播跳蚤市场挂单变动 */
+  broadcastMarketUpdated(payload: Record<string, unknown> = {}): void {
+    this.broadcastAll({ type: 'market_updated', at: now(), ...payload });
+  }
+
   /** 向指定在线用户单播钱包余额变动 */
-  notifyWalletUpdated(userId: number, coins: number, delta: number, note: string): void {
+  notifyWalletUpdated(
+    userId: number,
+    coins: number,
+    delta: number,
+    note: string,
+    source?: 'admin' | 'market_sell',
+  ): void {
     const client = this.userClients.get(userId);
     if (!client) return;
     this.send(client.socket, {
@@ -365,6 +388,7 @@ export class TownPresence {
       coins,
       delta,
       note,
+      ...(source ? { source } : {}),
     });
   }
 
