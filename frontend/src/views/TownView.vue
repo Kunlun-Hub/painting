@@ -17,7 +17,6 @@ import ThemeToggle from '@/components/ThemeToggle.vue';
 import { authState, isActive, isAdmin } from '@/state/auth';
 import { TownJukeboxAudio } from '@/town/jukeboxAudio';
 import {
-  BUILDINGS,
   findNearbyInteractive,
   hitTestInteractive,
   moveWithCollision,
@@ -27,6 +26,7 @@ import {
   TOWN_W,
   type InteractiveTarget,
 } from '@/town/townMap';
+import { MINIMAP_PADDING, TownMinimapRenderer } from '@/town/townMinimap';
 import {
   drawPixelAvatar,
   TownRenderer,
@@ -52,6 +52,10 @@ const router = useRouter();
 // ---------- 核心街区状态 ----------
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const previewCanvasRef = ref<HTMLCanvasElement | null>(null);
+const minimapCanvasRef = ref<HTMLCanvasElement | null>(null);
+const minimapOpen = ref(
+  typeof window === 'undefined' ? true : !window.matchMedia('(max-width: 820px)').matches,
+);
 const loading = ref(true);
 const socketStatus = ref<TownSocketStatus>('connecting');
 const onlineCount = ref(1);
@@ -207,6 +211,8 @@ const TIER_LABELS: Record<string, string> = {
 
 // 引擎实例与键盘状态
 const renderer = new TownRenderer();
+const minimapRenderer = new TownMinimapRenderer();
+let lastMinimapDraw = 0;
 let socketClient: TownSocketClient | null = null;
 let rafId = 0;
 let lastFrameTs = 0;
@@ -697,11 +703,15 @@ function handleCanvasPointerDown(event: PointerEvent): void {
   };
 }
 
-function handleMinimapClick(event: MouseEvent): void {
-  const svg = event.currentTarget as SVGSVGElement;
-  const rect = svg.getBoundingClientRect();
-  const nx = (event.clientX - rect.left) / rect.width;
-  const ny = (event.clientY - rect.top) / rect.height;
+function handleMinimapClick(event: PointerEvent): void {
+  const canvas = minimapCanvasRef.value;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const innerW = Math.max(1, rect.width - MINIMAP_PADDING * 2);
+  const innerH = Math.max(1, rect.height - MINIMAP_PADDING * 2);
+  const nx = (event.clientX - rect.left - MINIMAP_PADDING) / innerW;
+  const ny = (event.clientY - rect.top - MINIMAP_PADDING) / innerH;
   const wx = Math.max(60, Math.min(TOWN_W - 60, nx * TOWN_W));
   const wy = Math.max(60, Math.min(TOWN_H - 60, ny * TOWN_H));
   walkTarget.value = { x: wx, y: wy, until: performance.now() + 900 };
@@ -733,6 +743,36 @@ function onKeyDown(event: KeyboardEvent): void {
 
 function onKeyUp(event: KeyboardEvent): void {
   keysPressed.delete(event.key.toLowerCase());
+}
+
+function drawMinimap(ts: number, viewW: number, viewH: number): void {
+  if (!minimapOpen.value) return;
+  // 小地图不需要 60fps，节流到约 15fps，移动定位仍然实时可见
+  if (ts - lastMinimapDraw < 66) return;
+  lastMinimapDraw = ts;
+  const canvas = minimapCanvasRef.value;
+  if (!canvas) return;
+  const cssW = canvas.clientWidth;
+  const cssH = canvas.clientHeight;
+  if (cssW < 8 || cssH < 8) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  minimapRenderer.render(ctx, cssW, cssH, dpr, {
+    theme: theme.value,
+    now: ts,
+    player: { x: localPlayer.x, y: localPlayer.y, dir: localPlayer.dir },
+    remotePlayers: remotePlayers.value,
+    camX: cameraX,
+    camY: cameraY,
+    viewW,
+    viewH,
+  });
 }
 
 function stepAndRender(ts: number): void {
@@ -859,6 +899,7 @@ function stepAndRender(ts: number): void {
         },
       });
       ctx.restore();
+      drawMinimap(ts, viewW, viewH);
     }
   }
 
@@ -990,6 +1031,7 @@ onBeforeUnmount(() => {
   stopWorkTimer();
   socketClient?.stop();
   renderer.dispose();
+  minimapRenderer.dispose();
   audio.dispose();
   window.removeEventListener('keydown', onKeyDown);
   window.removeEventListener('keyup', onKeyUp);
@@ -1024,8 +1066,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
         <button class="town-pill" @click="router.push('/')">← 首页</button>
         <div class="town-pill">
           <span class="town-status-dot" :class="socketStatus"></span>
-          <span>2D 像素街区</span>
-          <span style="color: var(--muted)">· {{ onlineCount }} 人在线</span>
+          <span class="town-status-long">2D 像素街区</span>
+          <span class="town-status-short">街区</span>
+          <span class="town-online-text" style="color: var(--muted)">· {{ onlineCount }} 人在线</span>
         </div>
         <button class="town-pill town-jukebox-bar" @click="activeModal = 'jukebox'">
           <span class="town-jukebox-note">♪</span>
@@ -1050,11 +1093,12 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           class="town-pill accent"
           @click="openAuth('login')"
         >
-          游客观光 · 登录解锁互动
+          <span class="town-login-long">游客观光 · 登录解锁互动</span>
+          <span class="town-login-short">登录 / 注册</span>
         </button>
-        <button class="town-pill" @click="openShopModal">装扮店</button>
+        <button class="town-pill town-pill-minor" @click="openShopModal">装扮店</button>
         <button class="town-pill" @click="openDirectoryModal">广告牌 (18)</button>
-        <button class="town-pill" @click="activeModal = 'notices'">公告板</button>
+        <button class="town-pill town-pill-minor" @click="activeModal = 'notices'">公告板</button>
         <button v-if="isAdmin()" class="town-pill" @click="router.push('/admin/town')">街区后台</button>
       </div>
     </div>
@@ -1062,61 +1106,47 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
     <!-- 点歌广播弹幕 -->
     <div v-if="bannerText" class="town-banner">{{ bannerText }}</div>
 
-    <!-- 右上角迷你像素地图 -->
-    <aside class="town-minimap-box">
+    <!-- 右上角迷你像素地图（可收起，小屏默认收起） -->
+    <aside class="town-minimap-box" :class="{ collapsed: !minimapOpen }">
       <div class="town-minimap-head">
-        <span>街区小地图</span>
-        <span>点击寻路/传送</span>
-      </div>
-      <svg
-        class="town-minimap-svg"
-        :viewBox="`0 0 ${TOWN_W} ${TOWN_H}`"
-        @click="handleMinimapClick"
-      >
-        <rect x="90" y="834" :width="TOWN_W - 180" height="148" fill="rgba(148,163,184,0.22)" />
-        <rect x="1210" y="390" width="180" height="1300" fill="rgba(148,163,184,0.22)" />
-        <rect x="960" y="675" width="680" height="470" rx="30" fill="rgba(251,191,36,0.16)" />
-        <rect
-          v-for="b in BUILDINGS"
-          :key="b.id"
-          :x="b.x"
-          :y="b.y"
-          :width="b.w"
-          :height="b.h"
-          rx="18"
-          fill="rgba(148,163,184,0.38)"
-        />
-        <rect
-          v-for="slot in slots"
-          :key="slot.id"
-          :x="slot.x"
-          :y="slot.y"
-          :width="Math.max(55, slot.w)"
-          :height="Math.max(45, slot.h)"
-          :fill="slot.order ? '#fbbf24' : 'rgba(232,115,74,0.55)'"
-        />
-        <circle
-          v-for="p in remotePlayers"
-          :key="p.id"
-          :cx="p.x"
-          :cy="p.y"
-          r="34"
-          fill="#38bdf8"
-        />
-        <circle :cx="localPlayer.x" :cy="localPlayer.y" r="44" fill="#e8734a" stroke="#fff" stroke-width="14" />
-      </svg>
-      <div class="town-tp-grid">
+        <span class="town-minimap-title">街区小地图</span>
+        <span v-if="minimapOpen" class="town-minimap-hint">点击寻路</span>
         <button
-          v-for="lm in TELEPORT_LANDMARKS"
-          :key="lm.id"
-          class="town-tp-btn"
-          @click="teleportTo(lm.x, lm.y, lm.name)"
+          class="town-minimap-toggle"
+          type="button"
+          :aria-expanded="minimapOpen"
+          :title="minimapOpen ? '收起小地图' : '展开小地图'"
+          @click.stop="minimapOpen = !minimapOpen"
         >
-          {{ lm.name }}
+          {{ minimapOpen ? '收起 ▴' : '展开 ▾' }}
         </button>
       </div>
+      <div v-show="minimapOpen" class="town-minimap-body">
+        <canvas
+          ref="minimapCanvasRef"
+          class="town-minimap-canvas"
+          aria-label="街区迷你地图，点击可寻路"
+          @pointerdown.prevent="handleMinimapClick"
+        ></canvas>
+        <div class="town-minimap-legend">
+          <span><i class="legend-dot self"></i>我</span>
+          <span><i class="legend-dot other"></i>居民</span>
+          <span><i class="legend-box"></i>视野</span>
+        </div>
+        <div class="town-tp-grid">
+          <button
+            v-for="lm in TELEPORT_LANDMARKS"
+            :key="lm.id"
+            class="town-tp-btn"
+            :style="{ borderColor: `color-mix(in srgb, ${lm.color} 55%, transparent)` }"
+            @click="teleportTo(lm.x, lm.y, lm.name)"
+          >
+            <span class="town-tp-dot" :style="{ background: lm.color }"></span>
+            {{ lm.name }}
+          </button>
+        </div>
+      </div>
     </aside>
-
     <!-- 靠近互动提示 -->
     <div
       v-if="nearbyTarget && !activeModal"
