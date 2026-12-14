@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, HttpError } from '@/api/client';
+import { takeHallInvite } from '@/hall/pendingInvite';
 import { setUser, authState, refreshMe } from '@/state/auth';
 import { toast } from '@/ui/toast';
 import AuthShell from '@/components/AuthShell.vue';
@@ -13,6 +14,14 @@ const password = ref('');
 const remember = ref(false);
 const busy = ref(false);
 const error = ref('');
+
+/** 登录后的目标地址：邀请 token 从 sessionStorage 取回，不留在 login 的 query 里 */
+function nextPath(fallback: string): string {
+  const next = typeof route.query.next === 'string' ? route.query.next : fallback;
+  if (next.includes('#')) return next;
+  const hash = takeHallInvite(next);
+  return hash ? `${next}${hash}` : next;
+}
 
 async function submit(): Promise<void> {
   if (!email.value.trim() || !password.value) {
@@ -29,8 +38,7 @@ async function submit(): Promise<void> {
     });
     setUser(res.user);
     toast(`欢迎回来，${res.user.nickname}`);
-    const next = typeof route.query.next === 'string' ? route.query.next : '/';
-    void router.push(next);
+    void router.push(nextPath('/'));
   } catch (err) {
     if (err instanceof HttpError) {
       if (err.code === 'PENDING_REVIEW') {
@@ -38,8 +46,7 @@ async function submit(): Promise<void> {
         const me = await refreshMe().catch(() => null);
         if (me) {
           toast('账号审核中，可先使用创作台');
-          const next = typeof route.query.next === 'string' ? route.query.next : '/studio';
-          void router.push(next);
+          void router.push(nextPath('/studio'));
         } else {
           error.value = '账号正在审核中，请等待管理员通过';
         }

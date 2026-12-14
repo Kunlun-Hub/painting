@@ -4,9 +4,13 @@ export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const PASSWORD_RE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 
 /** 邮箱归一化：去空格 + 小写，避免大小写绕过唯一约束 */
+export const MAX_EMAIL_LENGTH = 254;
+export const MAX_PASSWORD_LENGTH = 128;
+
 export function normalizeEmail(input: unknown): string | null {
   if (typeof input !== 'string') return null;
   const value = input.trim().toLowerCase();
+  if (value.length > MAX_EMAIL_LENGTH) return null;
   return EMAIL_RE.test(value) ? value : null;
 }
 
@@ -23,6 +27,8 @@ export function validNickname(input: unknown): string | null {
 
 export function validPassword(input: unknown): string | null {
   if (typeof input !== 'string') return null;
+  // 上限 128：避免把超长字符串交给 Argon2 做无意义的高成本哈希
+  if (input.length > MAX_PASSWORD_LENGTH) return null;
   return PASSWORD_RE.test(input) ? input : null;
 }
 

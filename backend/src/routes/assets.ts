@@ -8,9 +8,11 @@ import sharp from 'sharp';
 import { UPLOADS_DIR } from '../config.js';
 import { Errors } from '../lib/errors.js';
 import { assertCsrf } from '../lib/csrf.js';
+import { SHARP_INPUT_OPTIONS } from '../lib/images.js';
+import { consume } from '../lib/rateLimit.js';
 import { sendCachedFile } from '../lib/sendFile.js';
 import { requireActive } from '../lib/session.js';
-import { now } from '../lib/time.js';
+import { hours, now } from '../lib/time.js';
 
 const ASSET_MAX_BYTES = 8 * 1024 * 1024; // 8MB
 const ASSET_MAX_EDGE = 3200; // 超长边缩到这个尺寸
@@ -47,6 +49,9 @@ export async function registerAssetRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/assets', async (request, reply) => {
     assertCsrf(request);
     const user = requireActive(request);
+    if (!consume(`asset:upload:${user.id}`, 30, hours(1))) {
+      throw Errors.tooMany('上传素材过于频繁，请稍后再试');
+    }
     const body = (request.body ?? {}) as Record<string, unknown>;
     const input = typeof body.image_base64 === 'string' ? body.image_base64 : '';
     if (!input) throw Errors.badRequest('缺少图片数据', 'INVALID_IMAGE');
@@ -64,7 +69,7 @@ export async function registerAssetRoutes(app: FastifyInstance): Promise<void> {
     // 用 WebP 而不是 PNG：照片类素材体积能小一个数量级，同时保留透明通道。
     let output: Buffer;
     try {
-      output = await sharp(buffer)
+      output = await sharp(buffer, SHARP_INPUT_OPTIONS)
         .rotate() // 依 EXIF 自动转正
         .resize({ width: ASSET_MAX_EDGE, height: ASSET_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
         .webp({ quality: 90, alphaQuality: 95 })

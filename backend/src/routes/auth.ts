@@ -21,6 +21,7 @@ import {
 import { now, minutes, hours } from '../lib/time.js';
 import {
   clipUserAgent,
+  MAX_PASSWORD_LENGTH,
   normalizeEmail,
   validCode,
   validNickname,
@@ -102,7 +103,7 @@ export async function registerAuthRoutes(app: FastifyInstance, mailer: Mailer): 
 
     if (!email) throw Errors.badRequest('邮箱格式不正确');
     if (!nickname) throw Errors.badRequest('昵称需 2-20 个字符');
-    if (!password) throw Errors.badRequest('密码至少 8 位，且需同时包含字母和数字');
+    if (!password) throw Errors.badRequest('密码需 8-128 位，且需同时包含字母和数字');
 
     const ip = clientIp(request);
     // 同 IP 每小时最多 5 次注册
@@ -146,7 +147,9 @@ export async function registerAuthRoutes(app: FastifyInstance, mailer: Mailer): 
     const password = typeof body.password === 'string' ? body.password : '';
     const remember = body.remember === true;
 
-    if (!email || !password) throw Errors.badRequest('邮箱或密码不正确');
+    if (!email || !password || password.length > MAX_PASSWORD_LENGTH) {
+      throw Errors.badRequest('邮箱或密码不正确');
+    }
 
     const ip = clientIp(request);
 
@@ -295,12 +298,15 @@ export async function registerAuthRoutes(app: FastifyInstance, mailer: Mailer): 
       const code = String(cryptoRandomInt(0, 999999)).padStart(6, '0');
       const codeHash = hashToken(code);
       const ts = now();
-      getDb()
-        .prepare(
-          `INSERT INTO email_codes (email, code_hash, purpose, expires_at, used_at, ip, created_at)
+      const db = getDb();
+      // 新码生效即作废旧码，避免同一邮箱同时存在多个可用验证码
+      db.prepare(
+        "UPDATE email_codes SET used_at = ? WHERE email = ? AND purpose = 'reset' AND used_at IS NULL",
+      ).run(ts, email);
+      db.prepare(
+        `INSERT INTO email_codes (email, code_hash, purpose, expires_at, used_at, ip, created_at)
            VALUES (?, ?, 'reset', ?, NULL, ?, ?)`,
-        )
-        .run(email, codeHash, ts + minutes(10), ip, ts);
+      ).run(email, codeHash, ts + minutes(10), ip, ts);
 
       await mailer.send({
         to: email,
@@ -325,9 +331,13 @@ export async function registerAuthRoutes(app: FastifyInstance, mailer: Mailer): 
     const password = validPassword(body.password);
 
     if (!email || !code) throw Errors.badRequest('验证码不正确');
-    if (!password) throw Errors.badRequest('密码至少 8 位，且需同时包含字母和数字');
+    if (!password) throw Errors.badRequest('密码需 8-128 位，且需同时包含字母和数字');
 
     const ip = clientIp(request);
+    // 重置接口按 IP 兜底限流，防止跨邮箱批量尝试
+    if (!consume(`reset:ip:${ip}`, 20, hours(1))) {
+      throw Errors.tooMany('验证过于频繁，请稍后再试');
+    }
     const db = getDb();
     const row = db
       .prepare(
@@ -349,8 +359,13 @@ export async function registerAuthRoutes(app: FastifyInstance, mailer: Mailer): 
       throw Errors.badRequest('验证码不正确或已过期', 'INVALID_CODE');
     }
 
-    // 消费验证码
-    db.prepare('UPDATE email_codes SET used_at = ? WHERE id = ?').run(now(), row.id);
+    // 原子消费验证码：并发提交同一个码时只有一个请求能成功
+    const consumed = db
+      .prepare('UPDATE email_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
+      .run(now(), row.id);
+    if (consumed.changes !== 1) {
+      throw Errors.badRequest('验证码不正确或已过期', 'INVALID_CODE');
+    }
 
     const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as
       | { id: number }

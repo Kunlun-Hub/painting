@@ -23,8 +23,8 @@ async function submit(): Promise<void> {
     error.value = '邮箱格式不正确';
     return;
   }
-  if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(password.value)) {
-    error.value = '密码至少 8 位，且需同时包含字母和数字';
+  if (!/^(?=.*[A-Za-z])(?=.*\d).{8,128}$/.test(password.value)) {
+    error.value = '密码需 8-128 位，且需同时包含字母和数字';
     return;
   }
   if (password.value !== password2.value) {

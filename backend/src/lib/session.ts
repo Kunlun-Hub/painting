@@ -95,10 +95,22 @@ export function currentUser(request: FastifyRequest): SessionUser | null {
   };
 }
 
-/** 必须登录；未登录抛 401 */
+/**
+ * 必须登录；未登录抛 401。
+ * pending 允许登录（产品设计：可先创作，不可看作品墙），
+ * rejected / banned 即使残留旧会话也一律拒绝，避免继续写入。
+ */
 export function requireUser(request: FastifyRequest): SessionUser {
   const user = currentUser(request);
   if (!user) throw Errors.unauthorized();
+  if (user.status === 'rejected') {
+    throw new ApiError(403, 'REJECTED', '账号审核未通过', {
+      review_note: user.review_note,
+    });
+  }
+  if (user.status === 'banned') {
+    throw new ApiError(403, 'BANNED', '账号已被封禁');
+  }
   return user;
 }
 

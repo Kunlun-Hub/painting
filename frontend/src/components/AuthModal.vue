@@ -34,8 +34,8 @@ function validate(): string | null {
   if (isRegister.value) {
     const nick = nickname.value.trim();
     if (nick.length < 2 || nick.length > 20) return '昵称需 2-20 个字符';
-    if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(password.value)) {
-      return '密码至少 8 位，且需同时包含字母和数字';
+    if (!/^(?=.*[A-Za-z])(?=.*\d).{8,128}$/.test(password.value)) {
+      return '密码需 8-128 位，且需同时包含字母和数字';
     }
     if (password.value !== password2.value) return '两次输入的密码不一致';
   } else if (!password.value) {

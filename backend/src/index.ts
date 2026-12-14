@@ -1,9 +1,13 @@
 // 进程入口：启动前先探测数据库可用，再监听端口
+import sharp from 'sharp';
 import { HOST, PORT } from './config.js';
 import { closeDb, getDb } from './db.js';
 import { buildServer } from './server.js';
 
 async function main(): Promise<void> {
+  // 单线程解码：容器内存有限，避免多张大图并发解码叠加占用
+  sharp.concurrency(1);
+
   // 启动时探一次库，配置错了尽早报出来
   getDb().prepare('SELECT 1').get();
 

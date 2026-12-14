@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import HomeView from '@/views/HomeView.vue';
+import { stashHallInvite } from '@/hall/pendingInvite';
 import { authState, refreshMe, isAdmin } from '@/state/auth';
 
 export const router = createRouter({
@@ -146,7 +147,13 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.requiresAuth && !authState.user) {
-    return { path: '/login', query: { next: to.fullPath } };
+    // 邀请 token 在 hash 里：只暂存到 sessionStorage，不能编进登录跳转 query
+    let next = to.fullPath;
+    if (to.name === 'hall-visit' && to.hash) {
+      stashHallInvite(to.path, to.hash);
+      next = to.fullPath.replace(/#.*$/, '');
+    }
+    return { path: '/login', query: { next } };
   }
 
   if (to.meta.requiresAdmin && !isAdmin()) {

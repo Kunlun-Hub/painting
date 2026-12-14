@@ -211,6 +211,9 @@ export async function registerAdminRoutes(app: FastifyInstance, mailer: Mailer):
       )
       .run(note, admin.id, ts, ts, id);
 
+    // 审核拒绝立即踢下线，避免 pending 期间建立的会话继续创作/上传
+    destroyUserSessions(id);
+
     writeAudit({
       actorId: admin.id,
       action: 'admin.user.reject',
@@ -391,15 +394,25 @@ export async function registerAdminRoutes(app: FastifyInstance, mailer: Mailer):
     const body = (request.body ?? {}) as Record<string, unknown>;
     const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) : null;
 
-    const artwork = getDb().prepare('SELECT id, status, user_id FROM artworks WHERE id = ?').get(id) as
-      | { id: number; status: 'draft' | 'published' | 'removed'; user_id: number }
+    const artwork = getDb()
+      .prepare('SELECT id, status, user_id, removed_by_admin FROM artworks WHERE id = ?')
+      .get(id) as
+      | {
+          id: number;
+          status: 'draft' | 'published' | 'removed';
+          user_id: number;
+          removed_by_admin: number;
+        }
       | undefined;
     if (!artwork) throw Errors.notFound('作品不存在');
-    if (artwork.status === 'removed') {
-      throw Errors.conflict('作品已下架', 'INVALID_TRANSITION');
+    // 已由管理员下架：幂等返回；作者先自行下架的，管理员仍可补打标记
+    if (artwork.status === 'removed' && artwork.removed_by_admin === 1) {
+      return reply.send({ ok: true, status: 'removed' });
     }
 
-    getDb().prepare("UPDATE artworks SET status = 'removed', updated_at = ? WHERE id = ?").run(now(), id);
+    getDb()
+      .prepare("UPDATE artworks SET status = 'removed', removed_by_admin = 1, updated_at = ? WHERE id = ?")
+      .run(now(), id);
 
     writeAudit({
       actorId: admin.id,
@@ -430,7 +443,9 @@ export async function registerAdminRoutes(app: FastifyInstance, mailer: Mailer):
       throw Errors.badRequest('作品没有图片，无法恢复发布', 'NO_IMAGE');
     }
 
-    getDb().prepare("UPDATE artworks SET status = 'published', updated_at = ? WHERE id = ?").run(now(), id);
+    getDb()
+      .prepare("UPDATE artworks SET status = 'published', removed_by_admin = 0, updated_at = ? WHERE id = ?")
+      .run(now(), id);
 
     writeAudit({
       actorId: admin.id,

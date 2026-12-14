@@ -6,12 +6,14 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import sharp from 'sharp';
 import { getDb } from '../db.js';
 import { UPLOADS_DIR, IMAGE_MAX_BYTES, CANVAS_JSON_MAX_BYTES } from '../config.js';
-import { Errors } from '../lib/errors.js';
+import { ApiError, Errors } from '../lib/errors.js';
 import { writeAudit } from '../lib/audit.js';
 import { assertCsrf } from '../lib/csrf.js';
+import { SHARP_INPUT_OPTIONS } from '../lib/images.js';
+import { consume } from '../lib/rateLimit.js';
 import { requireActive, requireUser } from '../lib/session.js';
 import { sendCachedFile } from '../lib/sendFile.js';
-import { now } from '../lib/time.js';
+import { hours, now } from '../lib/time.js';
 import {
   DAILY_VOTE_LIMIT,
   hasVotedToday,
@@ -31,9 +33,16 @@ interface ArtworkRow {
   /** 动物园用透明图（迁移 008 新增） */
   zoo_image_path: string | null;
   status: ArtworkStatus;
+  /** 是否被管理员下架（作者不能自行恢复/彻底删除） */
+  removed_by_admin: number;
   created_at: number;
   updated_at: number;
 }
+
+/** 创作与上传的软限制：防止账号被用来刷草稿占满磁盘 */
+const DRAFT_QUOTA = 100;
+const CREATE_LIMIT_PER_HOUR = 60;
+const SAVE_LIMIT_PER_HOUR = 240;
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -288,7 +297,8 @@ function validateCanvasJson(raw: string): string {
 function loadOwnArtwork(id: number, userId: number): ArtworkRow {
   const row = getDb()
     .prepare(
-      `SELECT id, user_id, title, canvas_json, image_path, thumb_path, zoo_image_path, status, created_at, updated_at
+      `SELECT id, user_id, title, canvas_json, image_path, thumb_path, zoo_image_path, status,
+              removed_by_admin, created_at, updated_at
          FROM artworks WHERE id = ? AND user_id = ?`,
     )
     .get(id, userId) as ArtworkRow | undefined;
@@ -338,24 +348,47 @@ async function persistImage(
   const fullPath = path.join(dir, `${id}-full.webp`);
   const zooImagePath = path.join(dir, `${id}-zoo.webp`);
 
-  await Promise.all([
-    fs.promises.writeFile(imagePath, png),
-    sharp(png).resize({ width: 400, withoutEnlargement: true }).webp({ quality: 82 }).toFile(thumbPath),
-    // 详情图只是加速展示，失败不应阻塞作品保存（读取时会回退到原 PNG）
-    sharp(png)
-      .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 88 })
-      .toFile(fullPath)
-      .catch((error) => {
-        console.warn('[artworks] 详情展示图生成失败', error);
-      }),
-  ]);
+  // 先只读图片头做尺寸校验：超过像素上限的“解压炸弹”在写盘前就拒绝，避免留下孤儿文件
+  try {
+    await sharp(png, SHARP_INPUT_OPTIONS).metadata();
+  } catch (error) {
+    console.warn('[artworks] 图片解码失败', error);
+    throw Errors.badRequest('图片无法解析或尺寸过大', 'INVALID_IMAGE');
+  }
+
+  try {
+    await Promise.all([
+      fs.promises.writeFile(imagePath, png),
+      sharp(png, SHARP_INPUT_OPTIONS)
+        .resize({ width: 400, withoutEnlargement: true })
+        .webp({ quality: 82 })
+        .toFile(thumbPath),
+      // 详情图只是加速展示，失败不应阻塞作品保存（读取时会回退到原 PNG）
+      sharp(png, SHARP_INPUT_OPTIONS)
+        .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 88 })
+        .toFile(fullPath)
+        .catch((error) => {
+          console.warn('[artworks] 详情展示图生成失败', error);
+        }),
+    ]);
+  } catch (error) {
+    console.warn('[artworks] 图片处理失败', error);
+    for (const file of [imagePath, thumbPath, fullPath]) {
+      try {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      } catch {
+        /* 清理失败不影响错误返回 */
+      }
+    }
+    throw Errors.badRequest('图片无法解析或尺寸过大', 'INVALID_IMAGE');
+  }
 
   let savedZooPath: string | null = null;
   if (zooPng && zooPng.length > 0) {
     try {
       // 动物园里显示不大，压缩到 480 宽足够；保留透明通道
-      await sharp(zooPng)
+      await sharp(zooPng, SHARP_INPUT_OPTIONS)
         .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
         .webp({ quality: 82, alphaQuality: 90 })
         .toFile(zooImagePath);
@@ -391,6 +424,23 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
   app.post('/api/artworks', async (request, reply) => {
     assertCsrf(request);
     const user = requireUser(request);
+
+    // 创作接口限流 + 草稿配额：避免账号被用来无限写盘
+    if (!consume(`artwork:create:${user.id}`, CREATE_LIMIT_PER_HOUR, hours(1))) {
+      throw Errors.tooMany('创建作品过于频繁，请稍后再试');
+    }
+    const drafts = (
+      getDb()
+        .prepare("SELECT COUNT(*) AS c FROM artworks WHERE user_id = ? AND status = 'draft'")
+        .get(user.id) as { c: number }
+    ).c;
+    if (drafts >= DRAFT_QUOTA) {
+      throw Errors.badRequest(
+        `草稿数量已达上限（${DRAFT_QUOTA} 件），请先整理或删除部分草稿`,
+        'DRAFT_QUOTA',
+      );
+    }
+
     const body = (request.body ?? {}) as Record<string, unknown>;
 
     const title = typeof body.title === 'string' ? body.title.trim() : '';
@@ -440,6 +490,10 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
   app.put('/api/artworks/:id', async (request, reply) => {
     assertCsrf(request);
     const user = requireUser(request);
+    // 30 秒自动保存约 120 次/小时，240 次/小时留出余量
+    if (!consume(`artwork:save:${user.id}`, SAVE_LIMIT_PER_HOUR, hours(1))) {
+      throw Errors.tooMany('保存过于频繁，请稍后再试');
+    }
     const id = parseId((request.params as Record<string, unknown>).id);
     const existing = loadOwnArtwork(id, user.id);
 
@@ -487,7 +541,7 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
       if (zooImage && imagePath) {
         const newZoo = imagePath.replace(/\.png$/, '-zoo.webp');
         try {
-          await sharp(zooImage)
+          await sharp(zooImage, SHARP_INPUT_OPTIONS)
             .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
             .webp({ quality: 82, alphaQuality: 90 })
             .toFile(newZoo);
@@ -557,7 +611,9 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
       return reply.send({ ok: true, id, status: 'removed' });
     }
 
-    getDb().prepare("UPDATE artworks SET status = 'removed', updated_at = ? WHERE id = ?").run(now(), id);
+    getDb()
+      .prepare("UPDATE artworks SET status = 'removed', removed_by_admin = 0, updated_at = ? WHERE id = ?")
+      .run(now(), id);
 
     writeAudit({
       actorId: user.id,
@@ -580,6 +636,13 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
 
     if (existing.status !== 'removed') {
       throw Errors.conflict('只有已下架的作品可以恢复', 'INVALID_TRANSITION');
+    }
+    if (existing.removed_by_admin === 1) {
+      throw new ApiError(
+        403,
+        'REMOVED_BY_ADMIN',
+        '作品因违规被管理员下架，无法自行恢复，如有疑问请联系管理员',
+      );
     }
     if (!existing.image_path) {
       throw Errors.badRequest('作品没有图片，无法恢复');
@@ -609,6 +672,14 @@ export async function registerArtworkRoutes(app: FastifyInstance): Promise<void>
 
     if (existing.status !== 'removed') {
       throw Errors.conflict('请先下架作品，再执行彻底删除', 'MUST_UNPUBLISH_FIRST');
+    }
+    // 管理员下架的内容保留证据，不允许作者销毁记录
+    if (existing.removed_by_admin === 1) {
+      throw new ApiError(
+        403,
+        'REMOVED_BY_ADMIN',
+        '作品因违规被管理员下架，无法自行删除，如有疑问请联系管理员',
+      );
     }
 
     const body = (request.body ?? {}) as Record<string, unknown>;
