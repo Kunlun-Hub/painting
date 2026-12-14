@@ -1,5 +1,6 @@
 // 2D 星露谷像素街区环境引擎：四时段现实时间系统 + 6 种动态天气轻量对象池渲染
 import type { TownTimePeriod, TownWeatherKind, TownWeatherState } from '@/api/client';
+import type { TownIconName } from './townIcons';
 import { PARK_POND } from './townMap';
 
 export type TownTimeMode = 'realtime' | TownTimePeriod;
@@ -9,7 +10,7 @@ const TIME_MODE_STORAGE_KEY = 'and888_town_time_mode';
 export interface TownTimePeriodMeta {
   period: TownTimePeriod;
   label: string;
-  icon: string;
+  icon: TownIconName;
   desc: string;
   /** 建筑与路灯暖光强度（0 = 关闭，1 = 深夜全亮） */
   lightStrength: number;
@@ -27,7 +28,7 @@ export const TOWN_TIME_PERIODS: Record<TownTimePeriod, TownTimePeriodMeta> = {
   dawn: {
     period: 'dawn',
     label: '清晨',
-    icon: '🌅',
+    icon: 'sunrise',
     desc: '05:30–08:00 · 暖金柔粉晨曦与薄晨雾',
     lightStrength: 0.25,
     useNightSprites: false,
@@ -38,7 +39,7 @@ export const TOWN_TIME_PERIODS: Record<TownTimePeriod, TownTimePeriodMeta> = {
   day: {
     period: 'day',
     label: '白天',
-    icon: '☀️',
+    icon: 'sun',
     desc: '08:00–17:00 · 明媚温暖晴空日景',
     lightStrength: 0,
     useNightSprites: false,
@@ -49,7 +50,7 @@ export const TOWN_TIME_PERIODS: Record<TownTimePeriod, TownTimePeriodMeta> = {
   dusk: {
     period: 'dusk',
     label: '黄昏',
-    icon: '🌇',
+    icon: 'sunset',
     desc: '17:00–19:30 · 橘金琥珀夕阳余晖，窗灯渐亮',
     lightStrength: 0.68,
     useNightSprites: false,
@@ -60,7 +61,7 @@ export const TOWN_TIME_PERIODS: Record<TownTimePeriod, TownTimePeriodMeta> = {
   night: {
     period: 'night',
     label: '夜晚',
-    icon: '🌙',
+    icon: 'moon',
     desc: '19:30–05:30 · 暮蓝月夜、暖金窗灯与萤火虫',
     lightStrength: 1,
     useNightSprites: true,
@@ -73,24 +74,38 @@ export const TOWN_TIME_PERIODS: Record<TownTimePeriod, TownTimePeriodMeta> = {
 export const TOWN_TIME_MODE_OPTIONS: ReadonlyArray<{
   mode: TownTimeMode;
   label: string;
-  icon: string;
+  icon: TownIconName;
   hint: string;
 }> = [
-  { mode: 'realtime', label: '跟随现实', icon: '🕒', hint: '默认 · 同步本地时钟' },
-  { mode: 'dawn', label: '清晨', icon: '🌅', hint: '暖金柔粉晨曦' },
-  { mode: 'day', label: '白天', icon: '☀️', hint: '明媚晴空日景' },
-  { mode: 'dusk', label: '黄昏', icon: '🌇', hint: '橘金夕阳余晖' },
-  { mode: 'night', label: '夜晚', icon: '🌙', hint: '月夜窗灯萤火' },
+  { mode: 'realtime', label: '跟随现实', icon: 'clock', hint: '默认 · 同步本地时钟' },
+  { mode: 'dawn', label: '清晨', icon: 'sunrise', hint: '暖金柔粉晨曦' },
+  { mode: 'day', label: '白天', icon: 'sun', hint: '明媚晴空日景' },
+  { mode: 'dusk', label: '黄昏', icon: 'sunset', hint: '橘金夕阳余晖' },
+  { mode: 'night', label: '夜晚', icon: 'moon', hint: '月夜窗灯萤火' },
 ];
 
-export const TOWN_WEATHER_LABELS: Record<TownWeatherKind, { label: string; icon: string }> = {
-  sunny: { label: '晴朗', icon: '☀️' },
-  breezy: { label: '微风落英', icon: '🌸' },
-  cloudy: { label: '多云微风', icon: '⛅' },
-  rain: { label: '细雨绵绵', icon: '🌧️' },
-  storm: { label: '雷阵雨', icon: '⛈️' },
-  fog: { label: '湖畔薄雾', icon: '🌫️' },
+export const TOWN_WEATHER_LABELS: Record<TownWeatherKind, { label: string; icon: TownIconName }> = {
+  sunny: { label: '晴朗', icon: 'weather-sunny' },
+  breezy: { label: '微风落英', icon: 'weather-breezy' },
+  cloudy: { label: '多云微风', icon: 'weather-cloudy' },
+  rain: { label: '细雨绵绵', icon: 'weather-rain' },
+  storm: { label: '雷阵雨', icon: 'weather-storm' },
+  fog: { label: '湖畔薄雾', icon: 'weather-fog' },
 };
+
+export function getWeatherIcon(kind: TownWeatherKind | string | null | undefined): TownIconName {
+  if (kind && kind in TOWN_WEATHER_LABELS) {
+    return TOWN_WEATHER_LABELS[kind as TownWeatherKind].icon;
+  }
+  return 'weather-sunny';
+}
+
+export function getPeriodIcon(period: TownTimePeriod | string | null | undefined): TownIconName {
+  if (period && period in TOWN_TIME_PERIODS) {
+    return TOWN_TIME_PERIODS[period as TownTimePeriod].icon;
+  }
+  return 'sun';
+}
 
 export function loadSavedTimeMode(): TownTimeMode {
   if (typeof window === 'undefined') return 'realtime';

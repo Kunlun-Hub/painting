@@ -10,6 +10,8 @@ import {
   type TownBillboardSlot,
   type TownWeatherKind,
 } from '@/api/client';
+import TownIcon from '@/components/town/TownIcon.vue';
+import { getWeatherIcon } from '@/town/townEnvironment';
 import { toast } from '@/ui/toast';
 
 const data = ref<AdminTownOverviewResponse | null>(null);
@@ -446,7 +448,7 @@ async function applyTownWeather(): Promise<void> {
     if (data.value) {
       data.value.weather = res.weather;
     }
-    toast(`已切换全街区天气为「${res.weather.icon} ${res.weather.label}」（持续 ${mins} 分钟）并实时广播`);
+    toast(`已切换全街区天气为「${res.weather.label}」（持续 ${mins} 分钟）并实时广播`);
   } catch (err) {
     toast(err instanceof HttpError ? err.message : '切换街区天气失败');
   } finally {
@@ -478,7 +480,10 @@ onMounted(load);
         <p class="sub">审核用户认领广告、管理员直投商业/官方广告牌、管理街区钱包与社区公告便签</p>
       </div>
       <div class="side">
-        <RouterLink to="/town" class="btn btn-sm">前往街区 ↗</RouterLink>
+        <RouterLink to="/town" class="btn btn-sm town-admin-link-btn">
+          <span>前往街区</span>
+          <TownIcon name="arrow-up-right" :size="13" />
+        </RouterLink>
         <button class="btn btn-sm" :disabled="loading || walletsLoading" @click="refreshCurrent">刷新</button>
       </div>
     </header>
@@ -517,7 +522,8 @@ onMounted(load);
     <div v-if="data?.weather" class="town-weather-admin-bar">
       <div class="town-weather-admin-now">
         <span class="town-weather-admin-badge">
-          {{ data.weather.icon }} 当前街区天气：<strong>{{ data.weather.label }}</strong>
+          <TownIcon :name="getWeatherIcon(data.weather.kind)" :size="15" />
+          <span>当前街区天气：<strong>{{ data.weather.label }}</strong></span>
         </span>
         <span class="muted-line">
           剩余 {{ formatWeatherRemain(data.weather.endsAt) }} · {{ data.weather.fishingBonusText }}
@@ -530,7 +536,7 @@ onMounted(load);
             :key="w.kind"
             :value="w.kind"
           >
-            {{ w.icon }} {{ w.label }}
+            {{ w.label }}
           </option>
         </select>
         <input
@@ -711,7 +717,8 @@ onMounted(load);
       <div v-if="data?.weather" class="town-weather-admin-bar">
       <div class="town-weather-admin-now">
         <span class="town-weather-admin-badge">
-          {{ data.weather.icon }} 当前街区天气：<strong>{{ data.weather.label }}</strong>
+          <TownIcon :name="getWeatherIcon(data.weather.kind)" :size="15" />
+          <span>当前街区天气：<strong>{{ data.weather.label }}</strong></span>
         </span>
         <span class="muted-line">
           剩余 {{ formatWeatherRemain(data.weather.endsAt) }} · {{ data.weather.fishingBonusText }}
@@ -724,7 +731,7 @@ onMounted(load);
             :key="w.kind"
             :value="w.kind"
           >
-            {{ w.icon }} {{ w.label }}
+            {{ w.label }}
           </option>
         </select>
         <input
@@ -1451,7 +1458,16 @@ onMounted(load);
 }
 
 .town-weather-admin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13.5px;
+}
+
+.town-admin-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .town-weather-admin-form {

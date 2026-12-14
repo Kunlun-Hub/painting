@@ -11,9 +11,11 @@ import {
   FISHING_CATEGORY_LABELS,
   FISHING_CATEGORY_OPTIONS,
   FISHING_RARITY_META,
-  formatCaughtContext,
   formatRelativeTime,
+  getCaughtContextParts,
+  getFishingItemIcon,
 } from '@/town/townFishingMeta';
+import TownIcon from './TownIcon.vue';
 import { toast } from '@/ui/toast';
 
 const props = defineProps<{
@@ -130,12 +132,17 @@ onMounted(() => {
     <div class="town-modal wide">
       <div class="town-modal-head">
         <div>
-          <h2>🏪 街区跳蚤集市</h2>
+          <h2 class="town-title-with-icon">
+            <TownIcon name="store" :size="19" />
+            <span>街区跳蚤集市</span>
+          </h2>
           <p class="town-modal-sub">
             玩家自由寄售钓鱼战利品 · 游客免登录可逛，原子交易即时到账
           </p>
         </div>
-        <button class="town-close-btn" @click="emit('close')">×</button>
+        <button class="town-close-btn" aria-label="关闭" @click="emit('close')">
+          <TownIcon name="close" :size="16" />
+        </button>
       </div>
 
       <div class="town-row" style="justify-content: space-between; margin-bottom: 12px">
@@ -174,7 +181,8 @@ onMounted(() => {
             :class="{ active: category === cat.key }"
             @click="category = cat.key"
           >
-            {{ cat.label }}
+            <TownIcon :name="cat.icon" :size="13" />
+            <span>{{ cat.label }}</span>
           </button>
         </div>
 
@@ -227,11 +235,16 @@ onMounted(() => {
             <div
               class="town-bag-icon"
               :style="{
+                color: FISHING_RARITY_META[l.item.rarity].color,
                 background: FISHING_RARITY_META[l.item.rarity].bg,
                 borderColor: FISHING_RARITY_META[l.item.rarity].border,
               }"
             >
-              {{ l.item.icon }}
+              <TownIcon
+                :name="getFishingItemIcon(l.item.item_key, l.item.category)"
+                :size="24"
+                :stroke-width="1.75"
+              />
             </div>
             <div class="town-bag-info">
               <div class="town-row" style="gap: 6px">
@@ -244,7 +257,8 @@ onMounted(() => {
                     borderColor: FISHING_RARITY_META[l.item.rarity].border,
                   }"
                 >
-                  {{ FISHING_RARITY_META[l.item.rarity].label }}
+                  <TownIcon :name="FISHING_RARITY_META[l.item.rarity].icon" :size="11" />
+                  <span>{{ FISHING_RARITY_META[l.item.rarity].label }}</span>
                 </span>
                 <span
                   v-if="l.item.category === 'apparel'"
@@ -257,9 +271,14 @@ onMounted(() => {
               <div class="town-bag-meta">
                 <span>{{ FISHING_CATEGORY_LABELS[l.item.category] }}</span>
                 <span v-if="l.item.size_cm != null">· {{ l.item.size_cm }} cm</span>
-                <span v-if="formatCaughtContext(l.item.caught_weather, l.item.caught_period)">
-                  · {{ formatCaughtContext(l.item.caught_weather, l.item.caught_period) }}
-                </span>
+                <template
+                  v-for="(ctxPart, idx) in getCaughtContextParts(l.item.caught_weather, l.item.caught_period)"
+                  :key="idx"
+                >
+                  <span class="town-ctx-inline">
+                    · <TownIcon :name="ctxPart.icon" :size="12" /> {{ ctxPart.label }}
+                  </span>
+                </template>
               </div>
             </div>
           </div>
@@ -273,7 +292,10 @@ onMounted(() => {
 
           <div class="town-row" style="justify-content: space-between; margin-top: 10px">
             <div>
-              <div class="town-market-price">★ {{ l.price_coins }} 币</div>
+              <div class="town-market-price town-stat-inline">
+                <TownIcon name="coin" :size="14" />
+                <span>{{ l.price_coins }} 币</span>
+              </div>
               <div class="town-market-ref">系统回收参考价 {{ l.item.recycle_price }} 币</div>
             </div>
 
@@ -304,7 +326,10 @@ onMounted(() => {
         </h3>
         <div class="town-sold-list">
           <div v-for="s in recentSold" :key="s.id" class="town-sold-row">
-            <span>{{ s.item.icon }} <strong>{{ s.item.name }}</strong></span>
+            <span class="town-stat-inline">
+              <TownIcon :name="getFishingItemIcon(s.item.item_key, s.item.category)" :size="16" />
+              <strong>{{ s.item.name }}</strong>
+            </span>
             <span style="color: var(--muted)">买家：{{ s.buyer_nickname || '街区居民' }}</span>
             <span style="color: var(--ok); font-weight: 700">+{{ s.price_coins }} 币</span>
             <span style="color: var(--muted); font-size: 11.5px">{{ formatRelativeTime(s.sold_at) }}</span>

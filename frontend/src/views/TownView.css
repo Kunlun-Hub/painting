@@ -108,13 +108,16 @@
   font-weight: 700;
 }
 
-/* ---------- 广播横幅（点歌播报） ---------- */
+/* ---------- 广播横幅（点歌/天气播报） ---------- */
 .town-banner {
   position: absolute;
   top: 58px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 7px 16px;
   border-radius: 999px;
   background: var(--panel-solid);
@@ -176,6 +179,9 @@
 
 .town-minimap-toggle {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   height: 22px;
   padding: 0 7px;
   border-radius: 6px;
@@ -381,31 +387,50 @@
 }
 
 .town-emote-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 32px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--bg-elev-2);
   color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
   cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s, transform 0.12s;
 }
 
 .town-emote-btn:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
+  color: var(--accent);
+  transform: translateY(-1px);
 }
 
-/* ---------- 移动端固定 360° 星露谷风虚拟摇杆 ---------- */
+.town-mobile-chat-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--ink);
+  cursor: pointer;
+  flex: none;
+}
+
+/* ---------- 移动端底部居中固定 360° 星露谷风虚拟摇杆 ---------- */
 .town-joystick {
   display: none;
   position: absolute;
-  left: 16px;
-  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
   z-index: 21;
-  width: 112px;
-  height: 112px;
+  width: 108px;
+  height: 108px;
   border-radius: 50%;
   background: radial-gradient(
     circle at 38% 35%,
@@ -498,16 +523,44 @@
   border: 1.5px solid rgba(124, 70, 32, 0.55);
 }
 
-/* ---------- 移动端右下角精简操作键 ---------- */
-.town-mobile-actions {
+/* ---------- 移动端摇杆左右分列操作区（左：聊天折叠气泡 + 上/下车；右：E 互动） ---------- */
+.town-mobile-left,
+.town-mobile-right {
   display: none;
   position: absolute;
-  right: 14px;
-  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(44px + env(safe-area-inset-bottom, 0px));
   z-index: 21;
   flex-direction: column;
+  gap: 10px;
+}
+
+.town-mobile-left {
+  left: 14px;
+  align-items: flex-start;
+}
+
+.town-mobile-right {
+  right: 14px;
   align-items: flex-end;
-  gap: 8px;
+}
+
+.town-mobile-chat-fab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(34, 24, 20, 0.84);
+  border: 1.5px solid rgba(236, 198, 134, 0.65);
+  color: #fff8eb;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 5px 14px rgba(20, 12, 8, 0.32);
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
 }
 
 .town-mobile-btn {
@@ -515,8 +568,9 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-width: 76px;
-  height: 42px;
+  min-width: 78px;
+  max-width: 112px;
+  height: 44px;
   padding: 0 12px;
   border-radius: 999px;
   background: rgba(34, 24, 20, 0.84);
@@ -527,6 +581,12 @@
   box-shadow: 0 6px 16px rgba(20, 12, 8, 0.34);
   cursor: pointer;
   touch-action: manipulation;
+  white-space: nowrap;
+}
+
+.town-mobile-btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .town-mobile-btn.active {
@@ -540,18 +600,41 @@
 }
 
 .town-mobile-btn:disabled {
-  opacity: 0.45;
-  background: rgba(34, 24, 20, 0.55);
-  border-color: rgba(236, 198, 134, 0.32);
+  opacity: 0.48;
+  background: rgba(34, 24, 20, 0.58);
+  border-color: rgba(236, 198, 134, 0.34);
 }
 
 .town-mobile-btn.pulse {
   box-shadow: 0 0 0 4px rgba(253, 224, 71, 0.32), 0 6px 16px rgba(20, 12, 8, 0.38);
 }
 
-.town-mobile-btn-ico {
-  font-size: 14px;
+.town-mobile-btn-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.22);
+  font-size: 12px;
   font-weight: 800;
+  flex: none;
+}
+
+/* ---------- 通用图标排版辅助类 ---------- */
+.town-title-with-icon,
+.town-btn-icon,
+.town-stat-inline,
+.town-ctx-inline,
+.town-popover-opt-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.town-ctx-inline {
+  gap: 3px;
 }
 
 /* ---------- 通用街区弹窗 ---------- */
@@ -605,13 +688,15 @@
 }
 
 .town-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 32px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--bg-elev-2);
   color: var(--ink);
-  font-size: 16px;
   cursor: pointer;
   flex: none;
 }
@@ -628,6 +713,9 @@
 }
 
 .town-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 6px 12px;
   border-radius: 8px;
   border: 1px solid var(--line);
@@ -851,8 +939,70 @@
     display: flex;
   }
 
-  .town-mobile-actions {
+  .town-mobile-left,
+  .town-mobile-right {
     display: flex;
+  }
+
+  /* 触屏/移动端默认收起底部聊天栏，点击左侧聊天气泡后在摇杆上方展开，零遮挡摇杆 */
+  .town-bottom-bar {
+    display: none;
+    bottom: calc(134px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 9px;
+    width: min(460px, calc(100vw - 24px));
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    z-index: 25;
+  }
+
+  .town-bottom-bar.mobile-open {
+    display: flex;
+  }
+
+  .town-chat-form {
+    flex: 1;
+    width: 100%;
+  }
+
+  .town-chat-input {
+    width: 100%;
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    font-size: 12.5px;
+  }
+
+  .town-mobile-chat-close {
+    display: inline-flex;
+  }
+
+  .town-emote-row {
+    display: flex;
+    justify-content: space-between;
+    padding-left: 0;
+    padding-top: 6px;
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+
+  .town-emote-btn {
+    flex: 1;
+    height: 32px;
+  }
+
+  /* 触屏端靠近提示条上移至摇杆及左侧聊天气泡上方，避免任何重叠 */
+  .town-nearby-bar {
+    left: 50%;
+    right: auto;
+    bottom: calc(146px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    padding: 6px 12px;
+  }
+
+  .town-nearby-bar.chat-open {
+    bottom: calc(236px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -895,7 +1045,7 @@
     display: inline;
   }
 
-  /* 小屏小地图稳妥停靠右上角，彻底避开左下摇杆与右下操作键 */
+  /* 小屏小地图稳妥停靠右上角，彻底避开底部摇杆与操作键 */
   .town-minimap-box {
     top: 48px;
     bottom: auto;
@@ -912,44 +1062,12 @@
     padding: 4px 7px;
   }
 
-  /* 小屏靠近提示条上移至摇杆上方，不与摇杆及操作键重叠 */
-  .town-nearby-bar {
-    left: 50%;
-    right: auto;
-    bottom: calc(192px + env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%);
-    max-width: calc(100vw - 28px);
-    padding: 6px 12px;
-  }
-
   .town-minimap-hint {
     display: none;
   }
 
   .town-minimap-legend {
     font-size: 9px;
-  }
-
-  .town-bottom-bar {
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    padding: 5px 7px;
-    width: calc(100vw - 24px);
-    justify-content: space-between;
-  }
-
-  .town-chat-form {
-    flex: 1;
-  }
-
-  .town-chat-input {
-    width: 100%;
-    flex: 1;
-    height: 32px;
-    font-size: 12.5px;
-  }
-
-  .town-emote-row {
-    display: none;
   }
 
   .town-shop-layout {
@@ -1074,6 +1192,9 @@
 }
 
 .town-env-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--panel-solid);
@@ -1274,6 +1395,9 @@
 .town-grade-pill,
 .town-new-pill,
 .town-record-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 2px 9px;
   border-radius: 999px;
   font-size: 11.5px;
@@ -1342,6 +1466,9 @@
 
 /* ---------- 背包、图鉴与跳蚤集市卡片 ---------- */
 .town-rarity-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid transparent;
@@ -1422,7 +1549,10 @@
 }
 
 .town-catalog-icon {
-  font-size: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
   margin-bottom: 4px;
 }
 
@@ -1502,6 +1632,7 @@
 .town-vehicle-badge {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
@@ -1578,29 +1709,35 @@
 }
 
 .town-lb-medal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 30px;
+  height: 30px;
   text-align: center;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--muted);
   flex: none;
 }
 
 .town-lb-medal.rank-gold {
-  font-size: 20px;
   color: #fbbf24;
 }
 
 .town-lb-medal.rank-silver {
-  font-size: 19px;
+  color: #cbd5e1;
 }
 
 .town-lb-medal.rank-bronze {
-  font-size: 19px;
+  color: #d97706;
 }
 
-.town-lb-icon {
-  font-size: 24px;
+.town-lb-icon,
+.town-lb-species-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
 }
 
@@ -1661,14 +1798,55 @@
   }
 
   .town-joystick {
-    width: 104px;
-    height: 104px;
-    left: 12px;
-    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    width: 100px;
+    height: 100px;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
 
-  .town-mobile-actions {
-    right: 12px;
-    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+  .town-joystick-knob {
+    width: 42px;
+    height: 42px;
+  }
+
+  .town-mobile-left,
+  .town-mobile-right {
+    bottom: calc(40px + env(safe-area-inset-bottom, 0px));
+    gap: 10px;
+  }
+
+  .town-mobile-left {
+    left: 10px;
+  }
+
+  .town-mobile-right {
+    right: 10px;
+  }
+
+  .town-mobile-btn {
+    min-width: 72px;
+    max-width: 104px;
+    height: 42px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  .town-mobile-chat-fab {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+
+  .town-bottom-bar {
+    bottom: calc(124px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .town-nearby-bar {
+    bottom: calc(138px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .town-nearby-bar.chat-open {
+    bottom: calc(226px + env(safe-area-inset-bottom, 0px));
   }
 }

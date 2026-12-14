@@ -12,9 +12,11 @@ import {
   FISHING_CATEGORY_LABELS,
   FISHING_CATEGORY_OPTIONS,
   FISHING_RARITY_META,
-  formatCaughtContext,
+  getCaughtContextParts,
+  getFishingItemIcon,
 } from '@/town/townFishingMeta';
 import TownFishLeaderboardPanel from './TownFishLeaderboardPanel.vue';
+import TownIcon from './TownIcon.vue';
 import { toast } from '@/ui/toast';
 
 const props = defineProps<{
@@ -93,7 +95,7 @@ async function toggleEquipApparel(item: TownInventoryItem): Promise<void> {
     emit('apparelEquipped', res.equipped.fishingApparel);
     toast(
       !isWearing
-        ? `✨ 已穿戴限定服饰「${item.name}」并同步全街区！`
+        ? `已穿戴限定服饰「${item.name}」并同步全街区！`
         : `已卸下「${item.name}」`,
     );
   } catch (err) {
@@ -206,14 +208,19 @@ onMounted(() => {
     <div class="town-modal wide">
       <div class="town-modal-head">
         <div>
-          <h2>🎒 街区背包与鱼获图鉴</h2>
+          <h2 class="town-title-with-icon">
+            <TownIcon name="backpack" :size="19" />
+            <span>街区背包与鱼获图鉴</span>
+          </h2>
           <p class="town-modal-sub">
             图鉴收集进度：<strong>{{ data?.unlockedCount ?? 0 }} / {{ data?.totalCount ?? 28 }}</strong> ·
             背包持有 {{ data?.items.length ?? 0 }} 件 ·
             今日可钓 {{ data?.fishingRemaining ?? 0 }} / {{ data?.dailyLimit ?? 60 }} 竿
           </p>
         </div>
-        <button class="town-close-btn" @click="emit('close')">×</button>
+        <button class="town-close-btn" aria-label="关闭" @click="emit('close')">
+          <TownIcon name="close" :size="16" />
+        </button>
       </div>
 
       <div class="town-row" style="justify-content: space-between; margin-bottom: 12px">
@@ -237,20 +244,25 @@ onMounted(() => {
             :class="{ active: activeTab === 'leaderboard' }"
             @click="activeTab = 'leaderboard'"
           >
-            🏆 鱼王榜
+            <TownIcon name="trophy" :size="13" />
+            <span>鱼王榜</span>
           </button>
         </div>
 
         <div class="town-row" style="gap: 8px">
           <button
             v-if="activeTab === 'bag' && ownedCommonItems.length > 0"
-            class="btn btn-sm"
+            class="btn btn-sm town-btn-icon"
             :disabled="busyKey !== null"
             @click="recycleAllCommon"
           >
-            ♻️ 一键回收全部普通 ({{ ownedCommonItems.length }} 件 · +{{ commonRecycleTotal }} 币)
+            <TownIcon name="recycle" :size="13" />
+            <span>一键回收全部普通 ({{ ownedCommonItems.length }} 件 · +{{ commonRecycleTotal }} 币)</span>
           </button>
-          <button class="btn btn-sm" @click="emit('openMarket')">🏪 逛跳蚤集市</button>
+          <button class="btn btn-sm town-btn-icon" @click="emit('openMarket')">
+            <TownIcon name="store" :size="13" />
+            <span>逛跳蚤集市</span>
+          </button>
         </div>
       </div>
 
@@ -263,7 +275,8 @@ onMounted(() => {
           :class="{ active: categoryFilter === cat.key }"
           @click="categoryFilter = cat.key"
         >
-          {{ cat.label }}
+          <TownIcon :name="cat.icon" :size="13" />
+          <span>{{ cat.label }}</span>
         </button>
       </div>
 
@@ -275,8 +288,13 @@ onMounted(() => {
         @submit.prevent="submitListing"
       >
         <div class="town-row" style="justify-content: space-between; margin-bottom: 10px">
-          <strong>
-            上架集市：{{ listingTarget.icon }} {{ listingTarget.name }}
+          <strong class="town-title-with-icon">
+            <span>上架集市：</span>
+            <TownIcon
+              :name="getFishingItemIcon(listingTarget.item_key, listingTarget.category)"
+              :size="16"
+            />
+            <span>{{ listingTarget.name }}</span>
             <span v-if="listingTarget.size_cm != null" style="color: var(--muted); font-weight: 500">
               ({{ listingTarget.size_cm }} cm)
             </span>
@@ -322,7 +340,10 @@ onMounted(() => {
           <p style="font-size: 12.5px; color: var(--muted); margin-bottom: 12px">
             去西南动物园池塘的木质钓台抛两竿试试手气吧！
           </p>
-          <button class="btn btn-sm btn-primary" @click="emit('goFishing')">🎣 前往湖畔钓台</button>
+          <button class="btn btn-sm btn-primary town-btn-icon" @click="emit('goFishing')">
+            <TownIcon name="fishing" :size="14" />
+            <span>前往湖畔钓台</span>
+          </button>
         </div>
         <div v-else class="town-grid-2">
           <div
@@ -335,11 +356,16 @@ onMounted(() => {
               <div
                 class="town-bag-icon"
                 :style="{
+                  color: FISHING_RARITY_META[item.rarity].color,
                   background: FISHING_RARITY_META[item.rarity].bg,
                   borderColor: FISHING_RARITY_META[item.rarity].border,
                 }"
               >
-                {{ item.icon }}
+                <TownIcon
+                  :name="getFishingItemIcon(item.item_key, item.category)"
+                  :size="24"
+                  :stroke-width="1.75"
+                />
               </div>
               <div class="town-bag-info">
                 <div class="town-row" style="gap: 6px">
@@ -352,22 +378,30 @@ onMounted(() => {
                       borderColor: FISHING_RARITY_META[item.rarity].border,
                     }"
                   >
-                    {{ FISHING_RARITY_META[item.rarity].label }}
+                    <TownIcon :name="FISHING_RARITY_META[item.rarity].icon" :size="11" />
+                    <span>{{ FISHING_RARITY_META[item.rarity].label }}</span>
                   </span>
                 </div>
                 <div class="town-bag-meta">
                   <span>{{ FISHING_CATEGORY_LABELS[item.category] }}</span>
                   <span v-if="item.size_cm != null">· {{ item.size_cm }} cm</span>
-                  <span v-if="formatCaughtContext(item.caught_weather, item.caught_period)">
-                    · {{ formatCaughtContext(item.caught_weather, item.caught_period) }}
-                  </span>
+                  <template
+                    v-for="(ctxPart, idx) in getCaughtContextParts(item.caught_weather, item.caught_period)"
+                    :key="idx"
+                  >
+                    <span class="town-ctx-inline">
+                      · <TownIcon :name="ctxPart.icon" :size="12" /> {{ ctxPart.label }}
+                    </span>
+                  </template>
                 </div>
               </div>
             </div>
 
             <div class="town-row" style="justify-content: space-between; margin-top: 10px">
-              <span v-if="item.status === 'listed'" class="town-listed-badge">
-                挂单中 · ★ {{ item.listing_price }} 币
+              <span v-if="item.status === 'listed'" class="town-listed-badge town-stat-inline">
+                <span>挂单中 ·</span>
+                <TownIcon name="coin" :size="12" />
+                <span>{{ item.listing_price }} 币</span>
               </span>
               <span v-else style="font-size: 12px; color: var(--gold-hi); font-weight: 700">
                 回收价 +{{ item.recycle_price }} 币
@@ -377,16 +411,22 @@ onMounted(() => {
                 <template v-if="item.status === 'owned'">
                   <button
                     v-if="item.category === 'apparel'"
-                    class="btn btn-sm"
+                    class="btn btn-sm town-btn-icon"
                     :class="{ 'btn-primary': equippedFishingApparel !== item.item_key }"
                     :disabled="busyKey !== null"
                     @click="toggleEquipApparel(item)"
                   >
-                    {{
-                      equippedFishingApparel === item.item_key
-                        ? '已穿戴（卸下）'
-                        : `✨ 穿戴上身${FISHING_APPAREL_META[item.item_key] ? `·${FISHING_APPAREL_META[item.item_key].slotLabel}` : ''}`
-                    }}
+                    <TownIcon
+                      :name="equippedFishingApparel === item.item_key ? 'check' : 'sparkle'"
+                      :size="12"
+                    />
+                    <span>
+                      {{
+                        equippedFishingApparel === item.item_key
+                          ? '已穿戴（卸下）'
+                          : `穿戴上身${FISHING_APPAREL_META[item.item_key] ? `·${FISHING_APPAREL_META[item.item_key].slotLabel}` : ''}`
+                      }}
+                    </span>
                   </button>
                   <button
                     class="btn btn-sm"
@@ -427,7 +467,16 @@ onMounted(() => {
             :class="{ locked: !entry.unlocked }"
             :style="entry.unlocked ? { borderColor: FISHING_RARITY_META[entry.rarity].border } : {}"
           >
-            <div class="town-catalog-icon">{{ entry.unlocked ? entry.icon : '❓' }}</div>
+            <div
+              class="town-catalog-icon"
+              :style="entry.unlocked ? { color: FISHING_RARITY_META[entry.rarity].color } : { color: 'var(--muted)' }"
+            >
+              <TownIcon
+                :name="entry.unlocked ? getFishingItemIcon(entry.key, entry.category) : 'help-circle'"
+                :size="28"
+                :stroke-width="1.7"
+              />
+            </div>
             <div class="town-catalog-name">{{ entry.unlocked ? entry.name : '未解锁图鉴' }}</div>
             <div class="town-catalog-meta">
               <span

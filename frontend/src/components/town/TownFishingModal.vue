@@ -9,13 +9,16 @@ import {
   type TownTimePeriod,
   type TownWeatherState,
 } from '@/api/client';
-import { TOWN_TIME_PERIODS } from '@/town/townEnvironment';
+import { getWeatherIcon, TOWN_TIME_PERIODS } from '@/town/townEnvironment';
 import {
   FISHING_APPAREL_META,
   FISHING_CATEGORY_LABELS,
   FISHING_RARITY_META,
+  getFishingItemIcon,
 } from '@/town/townFishingMeta';
+import type { TownIconName } from '@/town/townIcons';
 import TownFishLeaderboardPanel from './TownFishLeaderboardPanel.vue';
+import TownIcon from './TownIcon.vue';
 import { toast } from '@/ui/toast';
 
 export type FishingUiPhase = 'idle' | 'waiting' | 'biting' | 'caught';
@@ -60,10 +63,10 @@ let autoReelTimer: ReturnType<typeof setTimeout> | null = null;
 
 const periodMeta = computed(() => TOWN_TIME_PERIODS[props.period]);
 
-const gradeLabel = computed(() => {
-  if (lastGrade.value === 'perfect') return '✨ 完美收竿 (PERFECT)';
-  if (lastGrade.value === 'good') return '👍 精准收竿 (GOOD)';
-  return '普通收竿';
+const gradeMeta = computed<{ icon: TownIconName | null; label: string }>(() => {
+  if (lastGrade.value === 'perfect') return { icon: 'sparkle', label: '完美收竿 (PERFECT)' };
+  if (lastGrade.value === 'good') return { icon: 'thumbs-up', label: '精准收竿 (GOOD)' };
+  return { icon: null, label: '普通收竿' };
 });
 
 watch(phase, (val) => {
@@ -200,7 +203,7 @@ async function toggleEquipCaughtApparel(): Promise<void> {
     emit('apparelEquipped', res.equipped.fishingApparel);
     toast(
       !isWearing
-        ? `✨ 已穿戴限定服饰「${item.name}」并同步全街区！`
+        ? `已穿戴限定服饰「${item.name}」并同步全街区！`
         : `已卸下「${item.name}」`,
     );
   } catch (err) {
@@ -255,12 +258,17 @@ onBeforeUnmount(() => {
     <div class="town-modal town-fishing-modal">
       <div class="town-modal-head">
         <div>
-          <h2>🎣 动物园池塘 · 湖畔钓台</h2>
+          <h2 class="town-title-with-icon">
+            <TownIcon name="fishing" :size="19" />
+            <span>动物园池塘 · 湖畔钓台</span>
+          </h2>
           <p class="town-modal-sub">
             今日剩余 {{ fishingRemaining }} / {{ dailyLimit }} 竿 · 图鉴已收集 {{ unlockedCount }} / {{ totalCount }}
           </p>
         </div>
-        <button class="town-close-btn" @click="emit('close')">×</button>
+        <button class="town-close-btn" aria-label="关闭" @click="emit('close')">
+          <TownIcon name="close" :size="16" />
+        </button>
       </div>
 
       <div class="town-tabs" style="margin-bottom: 12px">
@@ -270,7 +278,8 @@ onBeforeUnmount(() => {
           :class="{ active: modalTab === 'fish' }"
           @click="modalTab = 'fish'"
         >
-          🎣 湖畔垂钓
+          <TownIcon name="fishing" :size="14" />
+          <span>湖畔垂钓</span>
         </button>
         <button
           type="button"
@@ -278,7 +287,8 @@ onBeforeUnmount(() => {
           :class="{ active: modalTab === 'leaderboard' }"
           @click="modalTab = 'leaderboard'"
         >
-          🏆 鱼王榜
+          <TownIcon name="trophy" :size="14" />
+          <span>鱼王榜</span>
         </button>
       </div>
 
@@ -288,10 +298,12 @@ onBeforeUnmount(() => {
       <!-- 当前鱼情（天气 + 时段实时加成） -->
       <div class="town-fish-env-bar">
         <span class="town-env-chip">
-          {{ weather?.icon ?? '☀️' }} {{ weather?.label ?? '晴朗' }}
+          <TownIcon :name="getWeatherIcon(weather?.kind)" :size="14" />
+          <span>{{ weather?.label ?? '晴朗' }}</span>
         </span>
         <span class="town-env-chip">
-          {{ periodMeta.icon }} {{ periodMeta.label }}
+          <TownIcon :name="periodMeta.icon" :size="14" />
+          <span>{{ periodMeta.label }}</span>
         </span>
         <span class="town-env-bonus">
           {{ weather?.fishingBonusText ?? '风和日丽 · 均衡鱼情' }}
@@ -315,19 +327,25 @@ onBeforeUnmount(() => {
           </p>
           <div class="town-row" style="justify-content: center; margin-top: 10px">
             <button
-              class="btn btn-primary"
+              class="btn btn-primary town-btn-icon"
               :disabled="busy || cooldownSec > 0 || fishingRemaining <= 0"
               @click="startCast"
             >
-              {{
-                fishingRemaining <= 0
-                  ? '今日钓竿已用完'
-                  : cooldownSec > 0
-                    ? `鱼漂回稳中 (${cooldownSec}s)`
-                    : '🎣 抛竿下钩（Space）'
-              }}
+              <TownIcon v-if="fishingRemaining > 0 && cooldownSec <= 0" name="fishing" :size="15" />
+              <span>
+                {{
+                  fishingRemaining <= 0
+                    ? '今日钓竿已用完'
+                    : cooldownSec > 0
+                      ? `鱼漂回稳中 (${cooldownSec}s)`
+                      : '抛竿下钩（Space）'
+                }}
+              </span>
             </button>
-            <button class="btn" @click="emit('openInventory')">🎒 查看背包与图鉴</button>
+            <button class="btn town-btn-icon" @click="emit('openInventory')">
+              <TownIcon name="backpack" :size="15" />
+              <span>查看背包与图鉴</span>
+            </button>
           </div>
         </template>
 
@@ -351,11 +369,12 @@ onBeforeUnmount(() => {
             <span style="color: #fbbf24">金区 · 完美 (+体型/稀有度倾向)</span>
           </div>
           <button
-            class="btn btn-primary town-reel-btn"
+            class="btn btn-primary town-reel-btn town-btn-icon"
             :disabled="busy"
             @click="reelIn()"
           >
-            {{ busy ? '拉竿收线中…' : '⚡ 立刻收竿！（Space）' }}
+            <TownIcon v-if="!busy" name="zap" :size="15" />
+            <span>{{ busy ? '拉竿收线中…' : '立刻收竿！（Space）' }}</span>
           </button>
         </template>
       </div>
@@ -370,20 +389,34 @@ onBeforeUnmount(() => {
         }"
       >
         <div class="town-loot-badges">
-          <span class="town-grade-pill">{{ gradeLabel }}</span>
-          <span v-if="lastResult.isNewCatalog" class="town-new-pill">✨ 图鉴新解锁</span>
-          <span v-if="lastResult.isNewRecord" class="town-record-pill">🏆 刷新体型纪录</span>
+          <span class="town-grade-pill">
+            <TownIcon v-if="gradeMeta.icon" :name="gradeMeta.icon" :size="13" />
+            <span>{{ gradeMeta.label }}</span>
+          </span>
+          <span v-if="lastResult.isNewCatalog" class="town-new-pill">
+            <TownIcon name="sparkle" :size="13" />
+            <span>图鉴新解锁</span>
+          </span>
+          <span v-if="lastResult.isNewRecord" class="town-record-pill">
+            <TownIcon name="trophy" :size="13" />
+            <span>刷新体型纪录</span>
+          </span>
         </div>
 
         <div class="town-loot-hero">
           <div
             class="town-loot-icon"
             :style="{
+              color: FISHING_RARITY_META[lastResult.item.rarity].color,
               background: FISHING_RARITY_META[lastResult.item.rarity].bg,
               borderColor: FISHING_RARITY_META[lastResult.item.rarity].border,
             }"
           >
-            {{ lastResult.item.icon }}
+            <TownIcon
+              :name="getFishingItemIcon(lastResult.item.item_key, lastResult.item.category)"
+              :size="38"
+              :stroke-width="1.65"
+            />
           </div>
           <div class="town-loot-info">
             <div class="town-row" style="gap: 8px">
@@ -396,17 +429,20 @@ onBeforeUnmount(() => {
                   borderColor: FISHING_RARITY_META[lastResult.item.rarity].border,
                 }"
               >
-                {{ FISHING_RARITY_META[lastResult.item.rarity].label }}
+                <TownIcon :name="FISHING_RARITY_META[lastResult.item.rarity].icon" :size="11" />
+                <span>{{ FISHING_RARITY_META[lastResult.item.rarity].label }}</span>
               </span>
               <span class="town-cat-tag">{{ FISHING_CATEGORY_LABELS[lastResult.item.category] }}</span>
             </div>
             <p class="town-loot-desc">{{ lastResult.item.description }}</p>
             <div class="town-loot-stats">
-              <span v-if="lastResult.item.size_cm != null">
-                📏 体型：<strong>{{ lastResult.item.size_cm }} cm</strong>
+              <span v-if="lastResult.item.size_cm != null" class="town-stat-inline">
+                <TownIcon name="ruler" :size="13" />
+                <span>体型：<strong>{{ lastResult.item.size_cm }} cm</strong></span>
               </span>
-              <span>
-                💰 系统回收价：<strong style="color: var(--gold-hi)">+{{ lastResult.item.recycle_price }} 币</strong>
+              <span class="town-stat-inline">
+                <TownIcon name="coin" :size="13" />
+                <span>系统回收价：<strong style="color: var(--gold-hi)">+{{ lastResult.item.recycle_price }} 币</strong></span>
               </span>
             </div>
           </div>
@@ -416,29 +452,37 @@ onBeforeUnmount(() => {
           <div class="town-row" style="gap: 8px">
             <button
               v-if="lastResult.item.category === 'apparel' && !recycledCurrent"
-              class="btn btn-sm btn-primary"
+              class="btn btn-sm btn-primary town-btn-icon"
               :disabled="equipBusy"
               @click="toggleEquipCaughtApparel"
             >
-              {{
-                equippedFishingApparel === lastResult.item.item_key
-                  ? `✓ 已穿戴 (${FISHING_APPAREL_META[lastResult.item.item_key]?.slotLabel ?? '服饰'} · 卸下)`
-                  : `✨ 穿戴上身 (${FISHING_APPAREL_META[lastResult.item.item_key]?.slotLabel ?? '服饰'})`
-              }}
+              <TownIcon
+                :name="equippedFishingApparel === lastResult.item.item_key ? 'check' : 'sparkle'"
+                :size="13"
+              />
+              <span>
+                {{
+                  equippedFishingApparel === lastResult.item.item_key
+                    ? `已穿戴 (${FISHING_APPAREL_META[lastResult.item.item_key]?.slotLabel ?? '服饰'} · 卸下)`
+                    : `穿戴上身 (${FISHING_APPAREL_META[lastResult.item.item_key]?.slotLabel ?? '服饰'})`
+                }}
+              </span>
             </button>
             <button
-              class="btn btn-sm"
+              class="btn btn-sm town-btn-icon"
               :disabled="recycleBusy || recycledCurrent"
               @click="recycleCaught"
             >
-              {{ recycledCurrent ? '已回收换币 ✓' : `一键回收 (+${lastResult.item.recycle_price} 币)` }}
+              <TownIcon :name="recycledCurrent ? 'check' : 'recycle'" :size="13" />
+              <span>{{ recycledCurrent ? '已回收换币' : `一键回收 (+${lastResult.item.recycle_price} 币)` }}</span>
             </button>
             <button
-              class="btn btn-sm"
+              class="btn btn-sm town-btn-icon"
               :disabled="recycledCurrent"
               @click="listCaught"
             >
-              🏪 上架集市
+              <TownIcon name="store" :size="13" />
+              <span>上架集市</span>
             </button>
           </div>
           <button

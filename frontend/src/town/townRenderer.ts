@@ -32,6 +32,7 @@ import {
   getVehicleMeta,
 } from './townVehicle';
 import { TownSpriteBank, type TownSpriteKey } from './townSprites';
+import { drawTownIconOnCanvas, type TownIconName } from './townIcons';
 
 export interface RenderAvatar {
   id: string;
@@ -102,26 +103,29 @@ export interface TownRenderFrame {
 
 const OUTLINE = '#2f1c16';
 
-const EMOTE_META: Record<string, { label: string; bg: string; fg: string }> = {
-  wave: { label: 'HI!', bg: '#fef08a', fg: '#713f12' },
-  heart: { label: '♥', bg: '#fecdd3', fg: '#be123c' },
-  sparkle: { label: '✦', bg: '#e0f2fe', fg: '#0369a1' },
-  music: { label: '♪', bg: '#f3e8ff', fg: '#7e22ce' },
-  coffee: { label: '☕', bg: '#ffedd5', fg: '#9a3412' },
-  fire: { label: '★', bg: '#fee2e2', fg: '#b91c1c' },
-  art: { label: 'ART', bg: '#dcfce7', fg: '#15803d' },
-  star: { label: 'WOW', bg: '#fef3c7', fg: '#b45309' },
+const EMOTE_META: Record<
+  string,
+  { icon: TownIconName; bg: string; fg: string; filled?: boolean }
+> = {
+  wave: { icon: 'emote-wave', bg: '#fef08a', fg: '#854d0e' },
+  heart: { icon: 'emote-heart', bg: '#fecdd3', fg: '#be123c', filled: true },
+  sparkle: { icon: 'emote-sparkle', bg: '#e0f2fe', fg: '#0369a1' },
+  music: { icon: 'emote-music', bg: '#f3e8ff', fg: '#7e22ce' },
+  coffee: { icon: 'emote-coffee', bg: '#ffedd5', fg: '#9a3412' },
+  fire: { icon: 'emote-fire', bg: '#fee2e2', fg: '#b91c1c' },
+  art: { icon: 'emote-art', bg: '#dcfce7', fg: '#15803d' },
+  star: { icon: 'emote-star', bg: '#fef3c7', fg: '#b45309', filled: true },
 };
 
-const SPOT_GLYPH: Record<InteractiveSpot['kind'], string> = {
-  portal: '→',
-  checkin: '★',
-  jukebox: '♪',
-  notices: '✎',
-  shop: '◆',
-  job: '✦',
-  fishing: '⚓',
-  market: '◈',
+const SPOT_ICON: Record<InteractiveSpot['kind'], TownIconName> = {
+  portal: 'arrow-right',
+  checkin: 'coin',
+  jukebox: 'music-note',
+  notices: 'edit',
+  shop: 'shop-bag',
+  job: 'sparkle',
+  fishing: 'fishing',
+  market: 'store',
 };
 
 interface BuildingSpriteSpec {
@@ -1495,22 +1499,21 @@ export class TownRenderer {
       const drawY = Math.round(y + 10 - drawH);
       ctx.drawImage(sprite, drawX, drawY, drawW, drawH);
 
-      // 点歌台漂浮彩色音符粒子
+      // 点歌台漂浮彩色音符粒子（矢量图标绘制）
       if (spot.kind === 'jukebox') {
-        const glyphs = ['♪', '♫', '♪'];
         const colors = ['#f472b6', '#fde047', '#38bdf8'];
         ctx.save();
-        ctx.font = 'bold 13px system-ui, sans-serif';
-        ctx.textAlign = 'center';
         for (let i = 0; i < 3; i += 1) {
           const p = (now * 0.00055 + i * 0.33) % 1;
           const nx = x + Math.sin(now * 0.003 + i * 2.1) * 18 + (i - 1) * 12;
-          const ny = drawY + 26 - p * 44;
+          const ny = drawY + 22 - p * 44;
           ctx.globalAlpha = p < 0.2 ? p * 5 : 1 - p;
-          ctx.fillStyle = OUTLINE;
-          ctx.fillText(glyphs[i], nx + 1, ny + 1);
-          ctx.fillStyle = colors[i];
-          ctx.fillText(glyphs[i], nx, ny);
+          drawTownIconOnCanvas(ctx, 'music-note', nx + 1, ny + 1, 13, OUTLINE, {
+            strokeWidth: 2.3,
+          });
+          drawTownIconOnCanvas(ctx, 'music-note', nx, ny, 13, colors[i], {
+            strokeWidth: 2.1,
+          });
         }
         ctx.restore();
       }
@@ -1821,10 +1824,12 @@ export class TownRenderer {
       }
       const isNear = nearby?.type === 'spot' && nearby.spot.id === spot.id;
       const bob = Math.sin(now * 0.004 + spot.x * 0.01) * 2.2;
-      const glyph = SPOT_GLYPH[spot.kind];
+      const spotIcon = SPOT_ICON[spot.kind];
       ctx.font = 'bold 11.5px system-ui, sans-serif';
-      const label = `${glyph} ${spot.label}`;
-      const labelW = ctx.measureText(label).width + 18;
+      const textW = ctx.measureText(spot.label).width;
+      const iconSize = 12;
+      const iconGap = 4;
+      const labelW = textW + iconSize + iconGap + 18;
       const labelY =
         spot.kind === 'fishing'
           ? POND_FISHING_PIER.y + POND_FISHING_PIER.h + 10
@@ -1842,9 +1847,20 @@ export class TownRenderer {
       ctx.lineWidth = isNear ? 2.2 : 1.3;
       ctx.stroke();
 
-      ctx.textAlign = 'center';
+      const contentLeft = spot.x - (iconSize + iconGap + textW) / 2;
+      drawTownIconOnCanvas(
+        ctx,
+        spotIcon,
+        contentLeft + iconSize / 2,
+        labelY + 10.5 + bob,
+        iconSize,
+        isNear ? spot.color : isNight ? '#fde68a' : '#7c4a21',
+        { strokeWidth: 2.1 },
+      );
+
+      ctx.textAlign = 'left';
       ctx.fillStyle = isNight ? '#fff8eb' : '#2f1c16';
-      ctx.fillText(label, spot.x, labelY + 14.5 + bob);
+      ctx.fillText(spot.label, contentLeft + iconSize + iconGap, labelY + 14.5 + bob);
       ctx.fillStyle = spot.color;
       ctx.fillRect(spot.x - labelW / 2 + 6, labelY + 17.5 + bob, labelW - 12, 2);
 
@@ -2087,11 +2103,22 @@ export class TownRenderer {
 
       ctx.fillStyle = priceInk;
       ctx.font = '700 10px system-ui, sans-serif';
-      ctx.fillText(
-        `★ ${slot.price_coins} 币 / ${slot.duration_days}天`,
-        slot.x + slot.w / 2,
-        slot.y + slot.h / 2 + 17,
+      const priceText = `${slot.price_coins} 币 / ${slot.duration_days}天`;
+      const priceTextW = ctx.measureText(priceText).width;
+      const priceIconSize = 10;
+      const priceGap = 3;
+      const priceLeft = slot.x + slot.w / 2 - (priceIconSize + priceGap + priceTextW) / 2;
+      drawTownIconOnCanvas(
+        ctx,
+        'coin',
+        priceLeft + priceIconSize / 2,
+        slot.y + slot.h / 2 + 13.5,
+        priceIconSize,
+        priceInk,
+        { strokeWidth: 2.1 },
       );
+      ctx.textAlign = 'left';
+      ctx.fillText(priceText, priceLeft + priceIconSize + priceGap, slot.y + slot.h / 2 + 17);
     }
 
     // 5. 内框与靠近交互高亮
@@ -2238,23 +2265,29 @@ export class TownRenderer {
       topY = by - 4;
     }
 
-    // 头顶表情漂浮
+    // 头顶表情漂浮（同款矢量图标绘制）
     const emote = emoteBubbles.get(avatar.id);
     if (emote && emote.expiresAt > now) {
       const p = (now - emote.startedAt) / Math.max(1, emote.expiresAt - emote.startedAt);
-      const meta = EMOTE_META[emote.key] ?? { label: '★', bg: '#fef3c7', fg: '#78350f' };
-      const ey = topY - 14 - p * 22;
+      const meta = EMOTE_META[emote.key] ?? {
+        icon: 'emote-star' as TownIconName,
+        bg: '#fef3c7',
+        fg: '#b45309',
+        filled: true,
+      };
+      const ey = topY - 15 - p * 22;
       ctx.save();
       ctx.globalAlpha = p > 0.75 ? (1 - p) / 0.25 : 1;
       ctx.fillStyle = meta.bg;
-      roundRectPath(ctx, avatar.x - 16, ey - 12, 32, 22, 11);
+      roundRectPath(ctx, avatar.x - 16, ey - 13, 32, 24, 12);
       ctx.fill();
       ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
-      ctx.fillStyle = meta.fg;
-      ctx.font = 'bold 11.5px system-ui, sans-serif';
-      ctx.fillText(meta.label, avatar.x, ey + 3);
+      drawTownIconOnCanvas(ctx, meta.icon, avatar.x, ey - 1, 14, meta.fg, {
+        strokeWidth: 2.1,
+        filled: meta.filled,
+      });
       ctx.restore();
     }
   }

@@ -20,6 +20,7 @@ import {
 import ThemeToggle from '@/components/ThemeToggle.vue';
 import TownFishLeaderboardPanel from '@/components/town/TownFishLeaderboardPanel.vue';
 import TownFishingModal, { type FishingUiPhase } from '@/components/town/TownFishingModal.vue';
+import TownIcon from '@/components/town/TownIcon.vue';
 import TownInventoryModal from '@/components/town/TownInventoryModal.vue';
 import TownMarketModal from '@/components/town/TownMarketModal.vue';
 import { authState, isActive, isAdmin } from '@/state/auth';
@@ -27,6 +28,7 @@ import { TownJukeboxAudio } from '@/town/jukeboxAudio';
 import {
   formatLocalClock,
   formatWeatherCountdown,
+  getWeatherIcon,
   loadSavedTimeMode,
   resolveTimePeriod,
   saveTimeMode,
@@ -34,6 +36,7 @@ import {
   TOWN_TIME_PERIODS,
   type TownTimeMode,
 } from '@/town/townEnvironment';
+import type { TownIconName } from '@/town/townIcons';
 import {
   findNearbyInteractive,
   getBillboardFrontSpot,
@@ -105,6 +108,7 @@ const me = ref<TownMeResponse | null>(null);
 const audio = new TownJukeboxAudio();
 const musicOn = ref(false);
 const bannerText = ref('');
+const bannerIcon = ref<TownIconName | null>(null);
 let bannerTimer: ReturnType<typeof setTimeout> | null = null;
 
 // 本地玩家位置与移动控制
@@ -126,15 +130,22 @@ const emoteBubbles = new Map<string, EmoteBubble>();
 const coinFloats: CoinFloat[] = [];
 const reportedImpressions = new Set<string>();
 
-// 聊天与表情
+// 聊天与表情（协议 key 不变，界面与头顶气泡统一使用矢量图标渲染）
 const chatInput = ref('');
-const quickEmotes = [
-  { key: 'wave', label: 'HI' },
-  { key: 'heart', label: '♥' },
-  { key: 'sparkle', label: '✦' },
-  { key: 'music', label: '♪' },
-  { key: 'coffee', label: '☕' },
-  { key: 'star', label: '★' },
+const chatInputRef = ref<HTMLInputElement | null>(null);
+const mobileChatOpen = ref(false);
+const quickEmotes: ReadonlyArray<{
+  key: string;
+  icon: TownIconName;
+  title: string;
+  filled?: boolean;
+}> = [
+  { key: 'wave', icon: 'emote-wave', title: '打招呼' },
+  { key: 'heart', icon: 'emote-heart', title: '比心', filled: true },
+  { key: 'sparkle', icon: 'emote-sparkle', title: '星光' },
+  { key: 'music', icon: 'emote-music', title: '音乐' },
+  { key: 'coffee', icon: 'emote-coffee', title: '咖啡' },
+  { key: 'star', icon: 'emote-star', title: '星标', filled: true },
 ];
 
 // 弹窗状态
@@ -360,11 +371,13 @@ function resetJoystick(event?: PointerEvent): void {
   joystickVec.y = 0;
 }
 
-function showBanner(text: string): void {
+function showBanner(text: string, icon: TownIconName | null = null): void {
   bannerText.value = text;
+  bannerIcon.value = icon;
   if (bannerTimer) clearTimeout(bannerTimer);
   bannerTimer = setTimeout(() => {
     bannerText.value = '';
+    bannerIcon.value = null;
   }, 5500);
 }
 
@@ -542,7 +555,7 @@ async function setVehicleRiding(riding: boolean, silent = false): Promise<void> 
       const meta = getVehicleMeta(res.vehicle);
       toast(
         res.riding && meta
-          ? `🚲 已骑上「${meta.name}」（移速 ${meta.speedMultiplier}×）`
+          ? `已骑上「${meta.name}」（移速 ${meta.speedMultiplier}×）`
           : '已下车收起载具',
       );
     }
@@ -574,7 +587,7 @@ function handleFishingCaught(res: TownFishingCastResponse): void {
     fishingUnlockedCount.value = Math.min(fishingTotalCount.value, fishingUnlockedCount.value + 1);
   }
   if (res.weather) currentWeather.value = res.weather;
-  addCoinFloat(`${res.item.icon} ${res.item.name}`, '#38bdf8');
+  addCoinFloat(`获得 ${res.item.name}`, '#38bdf8');
 }
 
 function handleFishingRecycled(payload: { itemId: number; earned: number; coins: number }): void {
@@ -912,7 +925,7 @@ async function equipItem(
     syncTryOnFromWallet();
     renderAvatarPreview();
     if (category === 'vehicle') {
-      toast(key ? '🚲 已装备并骑上载具，按 V 键可随时上下车' : '已收起载具');
+      toast(key ? '已装备并骑上载具，按 V 键可随时上下车' : '已收起载具');
     } else {
       toast(key ? '已穿戴并同步全街区' : '已卸下装扮');
     }
@@ -1004,17 +1017,35 @@ async function handleAddNotice(): Promise<void> {
 }
 
 // 聊天与表情
+function openMobileChat(): void {
+  closeEnvMenus();
+  mobileChatOpen.value = true;
+  void nextTick(() => {
+    chatInputRef.value?.focus();
+  });
+}
+
+function closeMobileChat(): void {
+  mobileChatOpen.value = false;
+}
+
 function submitChat(): void {
   if (!requireLoginForAction('登录后即可发送头顶气泡聊天')) return;
   const text = chatInput.value.trim();
   if (!text) return;
   socketClient?.sendChat(text);
   chatInput.value = '';
+  if (mobileChatOpen.value) {
+    mobileChatOpen.value = false;
+  }
 }
 
 function sendQuickEmote(key: string): void {
   if (!requireLoginForAction('登录后即可发送街区表情')) return;
   socketClient?.sendEmote(key);
+  if (mobileChatOpen.value) {
+    mobileChatOpen.value = false;
+  }
 }
 
 // ---------- Canvas 点击、键盘、主循环 ----------
@@ -1059,6 +1090,9 @@ function visitSelectedPlayerHall(): void {
 
 function handleCanvasPointerDown(event: PointerEvent): void {
   closeEnvMenus();
+  if (mobileChatOpen.value) {
+    mobileChatOpen.value = false;
+  }
   if (activeModal.value) return;
   const canvas = canvasRef.value;
   if (!canvas) return;
@@ -1357,6 +1391,14 @@ function onVisibilityChange(): void {
   }
 }
 
+// 打开任意弹窗时自动复位摇杆并收起移动端聊天条
+watch(activeModal, (next) => {
+  if (next !== null) {
+    resetJoystick();
+    mobileChatOpen.value = false;
+  }
+});
+
 // 登录状态变化时无缝刷新钱包并升级 WebSocket 会话
 watch(
   () => `${authState.user?.id ?? 'guest'}:${authState.user?.status ?? ''}`,
@@ -1413,7 +1455,7 @@ onMounted(() => {
       currentTrack.value = entry;
       audio.setTrack(entry.track_id);
       const msgPart = entry.message ? `「${entry.message}」` : '';
-      showBanner(`♪ ${entry.nickname} 点播了《${entry.track_title}》${msgPart}`);
+      showBanner(`${entry.nickname} 点播了《${entry.track_title}》${msgPart}`, 'music-note');
     },
     onBillboardUpdated: () => {
       reportedImpressions.clear();
@@ -1424,7 +1466,10 @@ onMounted(() => {
     },
     onWeatherUpdated: (weather) => {
       currentWeather.value = weather;
-      showBanner(`${weather.icon} 街区天气变为「${weather.label}」· ${weather.fishingBonusText}`);
+      showBanner(
+        `街区天气变为「${weather.label}」· ${weather.fishingBonusText}`,
+        getWeatherIcon(weather.kind),
+      );
     },
     onMarketUpdated: () => {
       marketRefreshTick.value += 1;
@@ -1441,7 +1486,7 @@ onMounted(() => {
       const noteSuffix = note ? `（${note}）` : '';
       if (source === 'market_sell') {
         addCoinFloat(`+${delta} 币`, '#4ade80');
-        toast(`🎉 ${note || '跳蚤集市售出物品'}，入账 +${delta} 街区币！`);
+        toast(`${note || '跳蚤集市售出物品'}，入账 +${delta} 街区币！`);
       } else if (delta > 0) {
         addCoinFloat(`+${delta} 币`, '#fbbf24');
         toast(`管理员为你发放了 +${delta} 街区币${noteSuffix}`);
@@ -1518,7 +1563,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
     <!-- 顶部精简 HUD -->
     <div class="town-topbar">
       <div class="town-topbar-group">
-        <button class="town-pill" @click="router.push('/')">← 首页</button>
+        <button class="town-pill" @click="router.push('/')">
+          <TownIcon name="arrow-left" :size="14" />
+          <span>首页</span>
+        </button>
         <div class="town-pill">
           <span class="town-status-dot" :class="socketStatus"></span>
           <span class="town-status-long">2D 像素街区</span>
@@ -1534,7 +1582,7 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             title="点击切换街区时间（默认跟随现实）"
             @click.stop="toggleTimeMenu"
           >
-            <span>{{ currentPeriodMeta.icon }}</span>
+            <TownIcon :name="currentPeriodMeta.icon" :size="14" />
             <span>{{ timeMode === 'realtime' ? `${localClockText} · ${currentPeriodMeta.label}` : `${currentPeriodMeta.label} · 锁定` }}</span>
           </button>
           <div v-if="timeMenuOpen" class="town-popover" @click.stop>
@@ -1547,7 +1595,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               :class="{ active: timeMode === opt.mode }"
               @click="selectTimeMode(opt.mode)"
             >
-              <span>{{ opt.icon }} {{ opt.label }}</span>
+              <span class="town-popover-opt-label">
+                <TownIcon :name="opt.icon" :size="14" />
+                <span>{{ opt.label }}</span>
+              </span>
               <span class="town-popover-hint">{{ opt.hint }}</span>
             </button>
           </div>
@@ -1561,13 +1612,14 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             :title="currentWeather.fishingBonusText"
             @click.stop="toggleWeatherMenu"
           >
-            <span>{{ currentWeather.icon }}</span>
+            <TownIcon :name="getWeatherIcon(currentWeather.kind)" :size="14" />
             <span>{{ currentWeather.label }}</span>
             <span class="town-weather-timer">· {{ weatherCountdown }}</span>
           </button>
           <div v-if="weatherMenuOpen" class="town-popover town-weather-popover" @click.stop>
-            <div class="town-popover-title">
-              {{ currentWeather.icon }} 当前全街区天气：{{ currentWeather.label }}
+            <div class="town-popover-title town-title-with-icon">
+              <TownIcon :name="getWeatherIcon(currentWeather.kind)" :size="14" />
+              <span>当前全街区天气：{{ currentWeather.label }}</span>
             </div>
             <p class="town-popover-desc">{{ currentWeather.fishingBonusText }}</p>
             <div class="town-popover-meta">
@@ -1576,21 +1628,23 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             </div>
             <button
               type="button"
-              class="btn btn-sm btn-primary"
-              style="width: 100%; margin-top: 8px"
+              class="btn btn-sm btn-primary town-btn-icon"
+              style="width: 100%; margin-top: 8px; justify-content: center"
               @click="goFishingFromModal"
             >
-              🎣 前往动物园湖畔钓台
+              <TownIcon name="fishing" :size="14" />
+              <span>前往动物园湖畔钓台</span>
             </button>
           </div>
         </div>
 
         <button class="town-pill town-jukebox-bar" @click="activeModal = 'jukebox'">
-          <span class="town-jukebox-note">♪</span>
+          <TownIcon name="music-note" :size="14" class="town-jukebox-note" />
           <span>{{ currentTrack ? currentTrack.track_title : '点歌台待播' }}</span>
         </button>
         <button class="town-pill" :title="musicOn ? '静音' : '开启街区音乐'" @click="toggleMusic">
-          {{ musicOn ? '🔊 音乐开' : '🔇 静音' }}
+          <TownIcon :name="musicOn ? 'volume-on' : 'volume-off'" :size="14" />
+          <span>{{ musicOn ? '音乐开' : '静音' }}</span>
         </button>
       </div>
 
@@ -1601,7 +1655,8 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           class="town-pill gold"
           @click="activeModal = 'checkin'"
         >
-          ★ {{ me.wallet.coins }} 币
+          <TownIcon name="coin" :size="14" />
+          <span>{{ me.wallet.coins }} 币</span>
         </button>
         <button
           v-else
@@ -1618,17 +1673,29 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           :title="activeVehicleMeta ? `当前骑乘：${activeVehicleMeta.name}（${activeVehicleMeta.speedMultiplier}× · 按 V 上下车）` : '街区载具（按 V 快捷上下车）'"
           @click="handleToggleVehicle"
         >
-          {{
-            activeVehicleMeta
-              ? `🚲 下车`
-              : ownsAnyVehicle || me?.wallet.equipped_vehicle
-                ? '🚲 上车'
-                : '🚲 载具'
-          }}
+          <TownIcon :name="activeVehicleMeta ? 'walk' : 'bicycle'" :size="14" />
+          <span>
+            {{
+              activeVehicleMeta
+                ? '下车'
+                : ownsAnyVehicle || me?.wallet.equipped_vehicle
+                  ? '上车'
+                  : '载具'
+            }}
+          </span>
         </button>
-        <button class="town-pill" @click="openLeaderboardModal">🏆 鱼王榜</button>
-        <button class="town-pill" @click="openInventoryModal()">🎒 背包</button>
-        <button class="town-pill" @click="openMarketModal">🏪 集市</button>
+        <button class="town-pill" @click="openLeaderboardModal">
+          <TownIcon name="trophy" :size="14" />
+          <span>鱼王榜</span>
+        </button>
+        <button class="town-pill" @click="openInventoryModal()">
+          <TownIcon name="backpack" :size="14" />
+          <span>背包</span>
+        </button>
+        <button class="town-pill" @click="openMarketModal">
+          <TownIcon name="store" :size="14" />
+          <span>集市</span>
+        </button>
         <button class="town-pill town-pill-minor" @click="openShopModal()">装扮店</button>
         <button class="town-pill town-pill-minor" @click="openDirectoryModal">广告牌</button>
         <button class="town-pill town-pill-minor" @click="activeModal = 'notices'">公告板</button>
@@ -1637,7 +1704,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
     </div>
 
     <!-- 点歌广播弹幕 -->
-    <div v-if="bannerText" class="town-banner">{{ bannerText }}</div>
+    <div v-if="bannerText" class="town-banner">
+      <TownIcon v-if="bannerIcon" :name="bannerIcon" :size="14" />
+      <span>{{ bannerText }}</span>
+    </div>
 
     <!-- 右上角迷你像素地图（可收起，小屏默认收起） -->
     <aside class="town-minimap-box" :class="{ collapsed: !minimapOpen }">
@@ -1651,7 +1721,8 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           :title="minimapOpen ? '收起小地图' : '展开小地图'"
           @click.stop="minimapOpen = !minimapOpen"
         >
-          {{ minimapOpen ? '收起 ▴' : '展开 ▾' }}
+          <span>{{ minimapOpen ? '收起' : '展开' }}</span>
+          <TownIcon :name="minimapOpen ? 'chevron-up' : 'chevron-down'" :size="12" />
         </button>
       </div>
       <div v-show="minimapOpen" class="town-minimap-body">
@@ -1684,6 +1755,8 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
     <div
       v-if="nearbyTarget && !activeModal"
       class="town-nearby-bar"
+      :class="{ 'chat-open': mobileChatOpen }"
+      @pointerdown.stop
       @click="triggerInteractive(nearbyTarget)"
     >
       <span class="town-nearby-key">E</span>
@@ -1701,8 +1774,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       </div>
     </div>
 
-    <!-- 移动端固定 360° 虚拟摇杆（替换原有方向键 D-Pad） -->
+    <!-- 移动端底部居中固定 360° 虚拟摇杆 -->
     <div
+      v-show="!activeModal"
       ref="joystickBaseRef"
       class="town-joystick"
       :class="{ dragging: joystickDragging }"
@@ -1727,27 +1801,44 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       </div>
     </div>
 
-    <!-- 移动端右下角精简快捷操作键（互动 E + 上下车，零遮挡零重叠） -->
-    <div v-if="!activeModal" class="town-mobile-actions">
+    <!-- 移动端摇杆左侧：收起的聊天气泡按钮 + 上/下车按钮 -->
+    <div v-if="!activeModal" class="town-mobile-left">
+      <button
+        v-if="!mobileChatOpen"
+        type="button"
+        class="town-mobile-chat-fab"
+        aria-label="打开气泡聊天与表情"
+        @pointerdown.stop
+        @click.stop="openMobileChat"
+      >
+        <TownIcon name="chat" :size="15" />
+        <span>聊天</span>
+      </button>
       <button
         type="button"
         class="town-mobile-btn"
         :class="{ active: Boolean(activeVehicleKey) }"
         :disabled="vehicleToggleBusy"
+        @pointerdown.stop
         @click.stop="handleToggleVehicle"
       >
-        <span class="town-mobile-btn-ico">{{ activeVehicleKey ? '🚶' : '🚲' }}</span>
+        <TownIcon :name="activeVehicleKey ? 'walk' : 'bicycle'" :size="16" />
         <span>{{ activeVehicleKey ? '下车' : '上车' }}</span>
       </button>
+    </div>
+
+    <!-- 移动端摇杆右侧：E 互动按钮 -->
+    <div v-if="!activeModal" class="town-mobile-right">
       <button
         type="button"
         class="town-mobile-btn primary"
         :class="{ pulse: Boolean(nearbyTarget) }"
         :disabled="!nearbyTarget"
+        @pointerdown.stop
         @click.stop="nearbyTarget && triggerInteractive(nearbyTarget)"
       >
-        <span class="town-mobile-btn-ico">E</span>
-        <span>
+        <span class="town-mobile-btn-key">E</span>
+        <span class="town-mobile-btn-label">
           {{
             nearbyTarget
               ? nearbyTarget.type === 'billboard'
@@ -1759,16 +1850,32 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       </button>
     </div>
 
-    <!-- 底部气泡聊天与快捷表情栏 -->
-    <div class="town-bottom-bar">
+    <!-- 底部气泡聊天与快捷表情栏（桌面常驻底部居中；手机端默认收起为左侧聊天气泡，展开后位于摇杆上方） -->
+    <div
+      class="town-bottom-bar"
+      :class="{ 'mobile-open': mobileChatOpen }"
+      @pointerdown.stop
+    >
       <form class="town-chat-form" @submit.prevent="submitChat">
         <input
+          ref="chatInputRef"
           v-model="chatInput"
           class="town-chat-input"
           maxlength="60"
           :placeholder="isLoggedActive ? '发条气泡消息（回车发送）' : '登录后即可发气泡消息'"
         />
-        <button type="submit" class="btn btn-sm btn-primary">发送</button>
+        <button type="submit" class="btn btn-sm btn-primary town-btn-icon">
+          <TownIcon name="send" :size="13" />
+          <span>发送</span>
+        </button>
+        <button
+          type="button"
+          class="town-mobile-chat-close"
+          aria-label="收起聊天栏"
+          @click="closeMobileChat"
+        >
+          <TownIcon name="close" :size="14" />
+        </button>
       </form>
       <div class="town-emote-row">
         <button
@@ -1776,9 +1883,11 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           :key="em.key"
           type="button"
           class="town-emote-btn"
+          :title="em.title"
+          :aria-label="em.title"
           @click="sendQuickEmote(em.key)"
         >
-          {{ em.label }}
+          <TownIcon :name="em.icon" :size="16" :filled="Boolean(em.filled)" />
         </button>
       </div>
     </div>
@@ -1795,7 +1904,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               认领价 {{ selectedSlot.price_coins }} 币 / {{ selectedSlot.duration_days }} 天
             </p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <template v-if="selectedSlot.order">
@@ -1831,10 +1942,11 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
           <div class="town-row">
             <button
               v-if="selectedSlot.order.link_url"
-              class="btn btn-primary"
+              class="btn btn-primary town-btn-icon"
               @click="handleBillboardLinkClick(selectedSlot, selectedSlot.order)"
             >
-              {{ selectedSlot.order.link_url.startsWith('/') ? '前往站内页面' : '访问广告链接 ↗' }}
+              <span>{{ selectedSlot.order.link_url.startsWith('/') ? '前往站内页面' : '访问广告链接' }}</span>
+              <TownIcon v-if="!selectedSlot.order.link_url.startsWith('/')" name="arrow-up-right" :size="14" />
             </button>
             <button class="btn" @click="openApplyForSlot(selectedSlot)">排队认领此广告位</button>
           </div>
@@ -1865,7 +1977,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               当前余额 {{ me?.wallet.coins ?? 0 }} 币 · 驳回自动全额退币
             </p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <div class="town-tabs">
@@ -1955,7 +2069,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             <h2>街区广告牌矩阵（18 块）</h2>
             <p class="town-modal-sub">涵盖中心广场巨屏、商业大道灯箱、美术馆展板、游戏霓虹牌与公园海报</p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <div class="town-tabs">
@@ -2032,7 +2148,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               今日剩余打工次数：{{ me ? `${me.workRemaining} / ${me.dailyWorkLimit}` : '登录后解锁（每日 12 次）' }}
             </p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <div class="town-grid-2" style="margin-bottom: 14px">
@@ -2075,8 +2193,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             >
               {{ (liveCooldowns[job.key] ?? 0) > 0 ? `冷却中 (${liveCooldowns[job.key]}s)` : `开始${job.actionLabel}` }}
             </button>
-            <button v-else class="btn btn-primary" @click="boostWorkShift">
-              ⚡ 点击加速 ({{ workProgress }}%)
+            <button v-else class="btn btn-primary town-btn-icon" @click="boostWorkShift">
+              <TownIcon name="zap" :size="14" />
+              <span>点击加速 ({{ workProgress }}%)</span>
             </button>
           </div>
         </div>
@@ -2093,14 +2212,17 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               余额：{{ me ? `${me.wallet.coins} 币` : '游客可自由试穿预览，登录后购买穿戴实时同步全街区' }}
             </p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <div class="town-shop-layout">
           <div class="town-avatar-stage">
             <canvas ref="previewCanvasRef" width="160" height="160" />
-            <button type="button" class="btn btn-sm" @click="cyclePreviewDir">
-              ↻ 旋转预览（{{ previewDir === 'down' ? '正面' : previewDir === 'right' ? '右侧' : previewDir === 'up' ? '背面' : '左侧' }}）
+            <button type="button" class="btn btn-sm town-btn-icon" @click="cyclePreviewDir">
+              <TownIcon name="rotate-cw" :size="13" />
+              <span>旋转预览（{{ previewDir === 'down' ? '正面' : previewDir === 'right' ? '右侧' : previewDir === 'up' ? '背面' : '左侧' }}）</span>
             </button>
             <div v-if="titleTextOf(tryOn.title)" style="font-size: 11.5px; color: var(--gold-hi); font-weight: 700">
               「{{ titleTextOf(tryOn.title) }}」
@@ -2128,7 +2250,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
                 class="town-tab"
                 :class="{ active: shopCategory === 'vehicle' }"
                 @click="() => { shopCategory = 'vehicle'; previewDir = 'right'; renderAvatarPreview(); }"
-              >🚲 载具</button>
+              >
+                <TownIcon name="bicycle" :size="14" />
+                <span>载具</span>
+              </button>
             </div>
 
             <div class="town-grid-2">
@@ -2144,9 +2269,18 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
                   <span style="font-size: 12px; color: var(--gold-hi); font-weight: 700">{{ item.price }} 币</span>
                 </div>
                 <div v-if="item.category === 'vehicle'" class="town-row" style="gap: 6px; margin-bottom: 6px">
-                  <span class="town-vehicle-badge">⚡ {{ item.speedMultiplier ?? 1 }}× 移速</span>
-                  <span v-if="item.hasHeadlight" class="town-vehicle-badge light">🔦 夜间车灯</span>
-                  <span v-if="item.trailKind === 'sparkle'" class="town-vehicle-badge magic">✨ 星尘尾迹</span>
+                  <span class="town-vehicle-badge">
+                    <TownIcon name="zap" :size="11" />
+                    <span>{{ item.speedMultiplier ?? 1 }}× 移速</span>
+                  </span>
+                  <span v-if="item.hasHeadlight" class="town-vehicle-badge light">
+                    <TownIcon name="flashlight" :size="11" />
+                    <span>夜间车灯</span>
+                  </span>
+                  <span v-if="item.trailKind === 'sparkle'" class="town-vehicle-badge magic">
+                    <TownIcon name="sparkle" :size="11" />
+                    <span>星尘尾迹</span>
+                  </span>
                 </div>
                 <p style="font-size: 12px; color: var(--muted); margin-bottom: 10px">{{ item.description }}</p>
                 <div class="town-row">
@@ -2195,7 +2329,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             <h2>每日打卡亭</h2>
             <p class="town-modal-sub">每日按北京时间连签领虚拟币：50 币 + 连续天数 × 10（单日封顶 120 币）</p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <div class="town-streak-grid">
@@ -2222,11 +2358,12 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             }}
           </span>
           <button
-            class="btn btn-primary"
+            class="btn btn-primary town-btn-icon"
             :disabled="checkinBusy || Boolean(me?.checkedInToday)"
             @click="handleCheckin"
           >
-            {{ me?.checkedInToday ? '今日已打卡 ✓' : `立即打卡（+${me?.nextCheckinReward ?? 60} 币）` }}
+            <TownIcon v-if="me?.checkedInToday" name="check" :size="14" />
+            <span>{{ me?.checkedInToday ? '今日已打卡' : `立即打卡（+${me?.nextCheckinReward ?? 60} 币）` }}</span>
           </button>
         </div>
       </div>
@@ -2240,7 +2377,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             <h2>街角合成器点歌台</h2>
             <p class="town-modal-sub">内置纯 WebAudio 氛围曲库，花 20 币点歌即刻全街区播报弹幕</p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <div class="town-card" style="margin-bottom: 12px">
@@ -2252,7 +2391,10 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
                 {{ currentTrack.nickname }} 留言：「{{ currentTrack.message }}」
               </p>
             </div>
-            <button class="btn btn-sm" @click="toggleMusic">{{ musicOn ? '🔊 静音' : '🔇 开启声音' }}</button>
+            <button class="btn btn-sm town-btn-icon" @click="toggleMusic">
+              <TownIcon :name="musicOn ? 'volume-on' : 'volume-off'" :size="14" />
+              <span>{{ musicOn ? '静音' : '开启声音' }}</span>
+            </button>
           </div>
         </div>
 
@@ -2290,7 +2432,9 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
             <h2>社区涂鸦公告板</h2>
             <p class="town-modal-sub">贴一张彩色便利贴，和逛街的创作者打个招呼</p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
 
         <form class="town-card" @submit.prevent="handleAddNotice">
@@ -2388,12 +2532,17 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
       <div class="town-modal wide">
         <div class="town-modal-head">
           <div>
-            <h2>🏆 全站鱼王排行榜</h2>
+            <h2 class="town-title-with-icon">
+              <TownIcon name="trophy" :size="19" />
+              <span>全站鱼王排行榜</span>
+            </h2>
             <p class="town-modal-sub">
               单尾巨鱼王 Top 15 · 12 种鱼类全站纪录 · 图鉴收集达人榜（游客免登录可查看）
             </p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
         <TownFishLeaderboardPanel />
       </div>
@@ -2412,11 +2561,19 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
               </template>
             </p>
           </div>
-          <button class="town-close-btn" @click="closeModal">×</button>
+          <button class="town-close-btn" aria-label="关闭" @click="closeModal">
+            <TownIcon name="close" :size="16" />
+          </button>
         </div>
         <div class="town-row" style="justify-content: flex-end; gap: 8px">
-          <button class="btn" @click="visitSelectedPlayerProfile">👤 访问主页</button>
-          <button class="btn btn-primary" @click="visitSelectedPlayerHall">🏛️ 进入私人 3D 展厅</button>
+          <button class="btn town-btn-icon" @click="visitSelectedPlayerProfile">
+            <TownIcon name="user" :size="14" />
+            <span>访问主页</span>
+          </button>
+          <button class="btn btn-primary town-btn-icon" @click="visitSelectedPlayerHall">
+            <TownIcon name="landmark" :size="14" />
+            <span>进入私人 3D 展厅</span>
+          </button>
         </div>
       </div>
     </div>

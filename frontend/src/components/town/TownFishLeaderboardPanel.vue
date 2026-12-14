@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import {
   api,
   HttpError,
@@ -7,14 +7,24 @@ import {
 } from '@/api/client';
 import {
   FISHING_RARITY_META,
-  formatCaughtContext,
   formatRelativeTime,
+  getCaughtContextParts,
+  getFishingItemIcon,
 } from '@/town/townFishingMeta';
+import type { TownIconName } from '@/town/townIcons';
+import TownIcon from './TownIcon.vue';
 import { toast } from '@/ui/toast';
 
 const loading = ref(false);
 const board = ref<TownFishingLeaderboardResponse | null>(null);
 const subTab = ref<'top' | 'species' | 'collectors'>('top');
+
+const myBestFishIcon = computed<TownIconName>(() => {
+  const bestName = board.value?.myStats?.bestFishName;
+  if (!bestName) return 'cat-fish';
+  const match = board.value?.speciesRecords.find((s) => s.name === bestName);
+  return getFishingItemIcon(match?.itemKey, 'fish');
+});
 
 async function loadLeaderboard(): Promise<void> {
   loading.value = true;
@@ -27,11 +37,10 @@ async function loadLeaderboard(): Promise<void> {
   }
 }
 
-function rankMedal(rank: number): string {
-  if (rank === 1) return '👑';
-  if (rank === 2) return '🥈';
-  if (rank === 3) return '🥉';
-  return `#${rank}`;
+function rankIconName(rank: number): TownIconName | null {
+  if (rank === 1) return 'crown';
+  if (rank === 2 || rank === 3) return 'medal';
+  return null;
 }
 
 function rankClass(rank: number): string {
@@ -54,12 +63,12 @@ defineExpose({ reload: loadLeaderboard });
     <div v-if="board?.myStats" class="town-lb-mystats">
       <div class="town-lb-mycell">
         <span class="town-lb-mylabel">我的最大鱼获</span>
-        <strong>
-          {{
-            board.myStats.bestFishCm != null
-              ? `${board.myStats.bestFishIcon ?? '🐟'} ${board.myStats.bestFishName} · ${board.myStats.bestFishCm} cm`
-              : '尚未钓到鱼类'
-          }}
+        <strong class="town-stat-inline">
+          <template v-if="board.myStats.bestFishCm != null">
+            <TownIcon :name="myBestFishIcon" :size="15" />
+            <span>{{ board.myStats.bestFishName }} · {{ board.myStats.bestFishCm }} cm</span>
+          </template>
+          <template v-else>尚未钓到鱼类</template>
         </strong>
       </div>
       <div class="town-lb-mycell">
@@ -84,7 +93,8 @@ defineExpose({ reload: loadLeaderboard });
           :class="{ active: subTab === 'top' }"
           @click="subTab = 'top'"
         >
-          👑 单尾鱼王 Top 15
+          <TownIcon name="crown" :size="13" />
+          <span>单尾鱼王 Top 15</span>
         </button>
         <button
           type="button"
@@ -92,7 +102,8 @@ defineExpose({ reload: loadLeaderboard });
           :class="{ active: subTab === 'species' }"
           @click="subTab = 'species'"
         >
-          🐟 12 种鱼类纪录
+          <TownIcon name="cat-fish" :size="13" />
+          <span>12 种鱼类纪录</span>
         </button>
         <button
           type="button"
@@ -100,7 +111,8 @@ defineExpose({ reload: loadLeaderboard });
           :class="{ active: subTab === 'collectors' }"
           @click="subTab = 'collectors'"
         >
-          🎖️ 钓鱼达人 Top 10
+          <TownIcon name="award" :size="13" />
+          <span>钓鱼达人 Top 10</span>
         </button>
       </div>
       <button type="button" class="btn btn-sm" :disabled="loading" @click="loadLeaderboard">
@@ -124,8 +136,21 @@ defineExpose({ reload: loadLeaderboard });
           class="town-lb-row"
           :class="rankClass(row.rank)"
         >
-          <span class="town-lb-medal" :class="rankClass(row.rank)">{{ rankMedal(row.rank) }}</span>
-          <span class="town-lb-icon">{{ row.icon }}</span>
+          <span class="town-lb-medal" :class="rankClass(row.rank)">
+            <TownIcon
+              v-if="rankIconName(row.rank)"
+              :name="rankIconName(row.rank)!"
+              :size="row.rank === 1 ? 20 : 18"
+              :stroke-width="1.9"
+            />
+            <template v-else>#{{ row.rank }}</template>
+          </span>
+          <span
+            class="town-lb-icon"
+            :style="{ color: FISHING_RARITY_META[row.rarity].color }"
+          >
+            <TownIcon :name="getFishingItemIcon(row.itemKey, 'fish')" :size="24" />
+          </span>
           <div class="town-lb-main">
             <div class="town-row" style="gap: 6px">
               <strong>{{ row.name }}</strong>
@@ -137,14 +162,20 @@ defineExpose({ reload: loadLeaderboard });
                   borderColor: FISHING_RARITY_META[row.rarity].border,
                 }"
               >
-                {{ FISHING_RARITY_META[row.rarity].label }}
+                <TownIcon :name="FISHING_RARITY_META[row.rarity].icon" :size="11" />
+                <span>{{ FISHING_RARITY_META[row.rarity].label }}</span>
               </span>
             </div>
             <div class="town-lb-sub">
               <span>钓手：<strong>{{ row.nickname }}</strong></span>
-              <span v-if="formatCaughtContext(row.caughtWeather, row.caughtPeriod)">
-                · {{ formatCaughtContext(row.caughtWeather, row.caughtPeriod) }}
-              </span>
+              <template
+                v-for="(ctxPart, idx) in getCaughtContextParts(row.caughtWeather, row.caughtPeriod)"
+                :key="idx"
+              >
+                <span class="town-ctx-inline">
+                  · <TownIcon :name="ctxPart.icon" :size="12" /> {{ ctxPart.label }}
+                </span>
+              </template>
               <span>· {{ formatRelativeTime(row.caughtAt) }}</span>
             </div>
           </div>
@@ -167,7 +198,12 @@ defineExpose({ reload: loadLeaderboard });
         >
           <div class="town-row" style="justify-content: space-between; margin-bottom: 6px">
             <div class="town-row" style="gap: 6px">
-              <span style="font-size: 20px">{{ sp.icon }}</span>
+              <span
+                class="town-lb-species-icon"
+                :style="{ color: FISHING_RARITY_META[sp.rarity].color }"
+              >
+                <TownIcon :name="getFishingItemIcon(sp.itemKey, 'fish')" :size="20" />
+              </span>
               <strong>{{ sp.name }}</strong>
             </div>
             <span
@@ -178,7 +214,8 @@ defineExpose({ reload: loadLeaderboard });
                 borderColor: FISHING_RARITY_META[sp.rarity].border,
               }"
             >
-              {{ FISHING_RARITY_META[sp.rarity].label }}
+              <TownIcon :name="FISHING_RARITY_META[sp.rarity].icon" :size="11" />
+              <span>{{ FISHING_RARITY_META[sp.rarity].label }}</span>
             </span>
           </div>
 
@@ -211,7 +248,15 @@ defineExpose({ reload: loadLeaderboard });
           class="town-lb-row"
           :class="rankClass(col.rank)"
         >
-          <span class="town-lb-medal" :class="rankClass(col.rank)">{{ rankMedal(col.rank) }}</span>
+          <span class="town-lb-medal" :class="rankClass(col.rank)">
+            <TownIcon
+              v-if="rankIconName(col.rank)"
+              :name="rankIconName(col.rank)!"
+              :size="col.rank === 1 ? 20 : 18"
+              :stroke-width="1.9"
+            />
+            <template v-else>#{{ col.rank }}</template>
+          </span>
           <div class="town-lb-main">
             <strong>{{ col.nickname }}</strong>
             <div class="town-lb-sub">
