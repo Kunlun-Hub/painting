@@ -67,6 +67,10 @@ withDefaults(
       <circle cx="8.5" cy="9.5" r="1.4" />
       <path d="m21 15-5-5L5 20" />
     </template>
+    <template v-else-if="name === 'map'">
+      <path d="M3 6 9 3l6 3 6-3v15l-6 3-6-3-6 3V6Z" />
+      <path d="M9 3v15M15 6v15" />
+    </template>
     <template v-else-if="name === 'grid'">
       <rect x="3" y="3" width="7" height="7" rx="1" />
       <rect x="14" y="3" width="7" height="7" rx="1" />

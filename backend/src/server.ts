@@ -21,6 +21,7 @@ import { registerZooRoutes } from './routes/zoo.js';
 import { registerBlessingRoutes } from './routes/blessings.js';
 import { registerFollowerRoutes } from './routes/followers.js';
 import { registerHallRoutes } from './routes/hall.js';
+import { registerTownRoutes } from './routes/town.js';
 
 /** 从任意抛出物里安全取字段 */
 function readErrorField(error: unknown, field: 'statusCode' | 'code' | 'message'): unknown {
@@ -125,6 +126,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerBlessingRoutes(app);
   await registerFollowerRoutes(app);
   await registerHallRoutes(app);
+  await registerTownRoutes(app);
 
   // 启动时清一次过期数据，之后每 6 小时再清一次
   purgeExpiredSessions();

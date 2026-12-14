@@ -16,6 +16,7 @@ const links = [
   { to: '/admin/review', label: '待审核' },
   { to: '/admin/users', label: '用户' },
   { to: '/admin/artworks', label: '作品' },
+  { to: '/admin/town', label: '2D 街区' },
   { to: '/admin/logs', label: '日志' },
 ];
 

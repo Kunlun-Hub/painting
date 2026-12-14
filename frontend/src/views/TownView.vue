@@ -1,0 +1,1719 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import {
+  api,
+  HttpError,
+  type TownBillboardOrder,
+  type TownBillboardSlot,
+  type TownCosmeticDef,
+  type TownJobDef,
+  type TownJukeboxEntry,
+  type TownMeResponse,
+  type TownNotice,
+  type TownTrackDef,
+} from '@/api/client';
+import ThemeToggle from '@/components/ThemeToggle.vue';
+import { authState, isActive, isAdmin } from '@/state/auth';
+import { TownJukeboxAudio } from '@/town/jukeboxAudio';
+import {
+  BUILDINGS,
+  findNearbyInteractive,
+  hitTestInteractive,
+  moveWithCollision,
+  TELEPORT_LANDMARKS,
+  TOWN_H,
+  TOWN_SPAWN,
+  TOWN_W,
+  type InteractiveTarget,
+} from '@/town/townMap';
+import {
+  drawPixelAvatar,
+  TownRenderer,
+  type ChatBubble,
+  type CoinFloat,
+  type EmoteBubble,
+  type RenderAvatar,
+} from '@/town/townRenderer';
+import {
+  createTownSocket,
+  type TownDir,
+  type TownRemotePlayer,
+  type TownSocketClient,
+  type TownSocketStatus,
+} from '@/town/townSocket';
+import { openAuth } from '@/ui/authModal';
+import { theme } from '@/ui/theme';
+import { toast } from '@/ui/toast';
+import './TownView.css';
+
+const router = useRouter();
+
+// ---------- 核心街区状态 ----------
+const canvasRef = ref<HTMLCanvasElement | null>(null);
+const previewCanvasRef = ref<HTMLCanvasElement | null>(null);
+const loading = ref(true);
+const socketStatus = ref<TownSocketStatus>('connecting');
+const onlineCount = ref(1);
+const selfSocketId = ref('');
+
+const slots = ref<TownBillboardSlot[]>([]);
+const jobs = ref<TownJobDef[]>([]);
+const cosmetics = ref<TownCosmeticDef[]>([]);
+const tracks = ref<TownTrackDef[]>([]);
+const avatarColors = ref<string[]>([
+  '#e07a5f',
+  '#3d9970',
+  '#4ea8de',
+  '#b56576',
+  '#f4a261',
+  '#8b5cf6',
+  '#ec4899',
+  '#14b8a6',
+]);
+const notices = ref<TownNotice[]>([]);
+const currentTrack = ref<TownJukeboxEntry | null>(null);
+const trackQueue = ref<TownJukeboxEntry[]>([]);
+const me = ref<TownMeResponse | null>(null);
+
+// 音乐合成器
+const audio = new TownJukeboxAudio();
+const musicOn = ref(false);
+const bannerText = ref('');
+let bannerTimer: ReturnType<typeof setTimeout> | null = null;
+
+// 本地玩家位置与移动控制
+const localPlayer = reactive({
+  x: TOWN_SPAWN.x as number,
+  y: TOWN_SPAWN.y as number,
+  dir: 'down' as TownDir,
+  moving: false,
+});
+const walkTarget = ref<{ x: number; y: number; until: number } | null>(null);
+const remotePlayers = ref<TownRemotePlayer[]>([]);
+const nearbyTarget = ref<InteractiveTarget | null>(null);
+
+// 气泡与飘字
+const chatBubbles = new Map<string, ChatBubble>();
+const emoteBubbles = new Map<string, EmoteBubble>();
+const coinFloats: CoinFloat[] = [];
+const reportedImpressions = new Set<string>();
+
+// 聊天与表情
+const chatInput = ref('');
+const quickEmotes = [
+  { key: 'wave', label: 'HI' },
+  { key: 'heart', label: '♥' },
+  { key: 'sparkle', label: '✦' },
+  { key: 'music', label: '♪' },
+  { key: 'coffee', label: '☕' },
+  { key: 'star', label: '★' },
+];
+
+// 弹窗状态
+type ModalKind =
+  | null
+  | 'billboard'
+  | 'apply'
+  | 'directory'
+  | 'work'
+  | 'shop'
+  | 'checkin'
+  | 'jukebox'
+  | 'notices';
+const activeModal = ref<ModalKind>(null);
+const selectedSlotId = ref<string | null>(null);
+const selectedSlot = computed(
+  () => slots.value.find((s) => s.id === selectedSlotId.value) ?? null,
+);
+
+// 广告位目录筛选
+const dirTab = ref<'slots' | 'mine'>('slots');
+const dirZone = ref<string>('all');
+const filteredSlots = computed(() =>
+  dirZone.value === 'all' ? slots.value : slots.value.filter((s) => s.zone === dirZone.value),
+);
+
+// 申请广告表单
+const applyBusy = ref(false);
+const applyForm = reactive({
+  content_type: 'custom' as 'custom' | 'artwork',
+  artwork_id: 0,
+  title: '',
+  subtitle: '',
+  badge: '',
+  bg_color: '#1a1b2e',
+  accent_color: '#e8734a',
+  link_url: '',
+  image_base64: '',
+});
+
+// 打工小游戏状态
+const selectedJobKey = ref<TownJobDef['key']>('gallery_guide');
+const workProgress = ref(0);
+const workActive = ref(false);
+const workBusy = ref(false);
+const liveCooldowns = reactive<Record<string, number>>({});
+let workTickTimer: ReturnType<typeof setInterval> | null = null;
+let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+
+// 装扮商店状态
+const shopCategory = ref<'hat' | 'title' | 'aura' | 'outfit'>('hat');
+const shopBusyKey = ref<string | null>(null);
+const tryOn = reactive<{
+  hat: string | null;
+  title: string | null;
+  aura: string | null;
+  outfit: string | null;
+  avatarColor: string;
+}>({
+  hat: null,
+  title: null,
+  aura: null,
+  outfit: null,
+  avatarColor: '#e07a5f',
+});
+
+// 打卡/点歌/公告状态
+const checkinBusy = ref(false);
+const jukeboxBusy = ref(false);
+const jukeboxMessage = ref('');
+const noticeBusy = ref(false);
+const noticeContent = ref('');
+const noticeColor = ref('#fef3c7');
+const noticeColors = ['#fef3c7', '#fce7f3', '#dbeafe', '#dcfce7', '#ede9fe', '#ffedd5'];
+
+const cosmeticMap = computed(() => new Map(cosmetics.value.map((c) => [c.key, c])));
+const filteredCosmetics = computed(() =>
+  cosmetics.value.filter((c) => c.category === shopCategory.value),
+);
+const ownedSet = computed(() => new Set(me.value?.ownedCosmetics ?? []));
+const isLoggedActive = computed(() => isActive());
+
+const ZONE_LABELS: Record<string, string> = {
+  plaza: '中心广场',
+  avenue: '商业大道',
+  gallery: '美术馆前',
+  arcade: '游戏街区',
+  park: '公园长廊',
+};
+
+const TIER_LABELS: Record<string, string> = {
+  mega: 'LED 巨屏',
+  large: '大道灯箱',
+  standard: '街区展板',
+  poster: '公园海报',
+};
+
+// 引擎实例与键盘状态
+const renderer = new TownRenderer();
+let socketClient: TownSocketClient | null = null;
+let rafId = 0;
+let lastFrameTs = 0;
+let cameraX = TOWN_SPAWN.x - 480;
+let cameraY = TOWN_SPAWN.y - 320;
+const keysPressed = new Set<string>();
+const dpadState = reactive({ up: false, down: false, left: false, right: false });
+
+function showBanner(text: string): void {
+  bannerText.value = text;
+  if (bannerTimer) clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => {
+    bannerText.value = '';
+  }, 5500);
+}
+
+function addCoinFloat(text: string, color = '#fbbf24'): void {
+  const ts = performance.now();
+  coinFloats.push({
+    x: localPlayer.x,
+    y: localPlayer.y - 44,
+    text,
+    color,
+    startedAt: ts,
+    expiresAt: ts + 1400,
+  });
+}
+
+/** 未登录时唤起站内 AuthModal；pending 账号给予提示 */
+function requireLoginForAction(hint = '请先登录解锁街区互动'): boolean {
+  if (!authState.user) {
+    toast(hint);
+    openAuth('login');
+    return false;
+  }
+  if (authState.user.status !== 'active') {
+    toast('账号审核通过后即可参与街区互动');
+    return false;
+  }
+  return true;
+}
+
+function titleTextOf(key: string | null): string | null {
+  if (!key) return null;
+  return cosmeticMap.value.get(key)?.badgeText ?? null;
+}
+
+// ---------- 数据加载 ----------
+async function loadBootstrap(): Promise<void> {
+  try {
+    const res = await api.town.bootstrap();
+    slots.value = res.slots;
+    jobs.value = res.jobs;
+    cosmetics.value = res.cosmetics;
+    tracks.value = res.tracks;
+    if (res.avatarColors.length) avatarColors.value = res.avatarColors;
+    notices.value = res.notices;
+    currentTrack.value = res.jukebox.current;
+    trackQueue.value = res.jukebox.queue;
+    onlineCount.value = Math.max(1, res.onlineCount);
+    if (res.jukebox.current) {
+      audio.setTrack(res.jukebox.current.track_id);
+    }
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '加载街区数据失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function loadMe(): Promise<void> {
+  if (!isActive()) {
+    me.value = null;
+    return;
+  }
+  try {
+    const res = await api.town.me();
+    me.value = res;
+    for (const [k, v] of Object.entries(res.jobCooldowns)) {
+      liveCooldowns[k] = v;
+    }
+    syncTryOnFromWallet();
+  } catch {
+    // 忽略未登录或临时错误
+  }
+}
+
+function syncTryOnFromWallet(): void {
+  const w = me.value?.wallet;
+  if (!w) return;
+  tryOn.hat = w.equipped_hat;
+  tryOn.title = w.equipped_title;
+  tryOn.aura = w.equipped_aura;
+  tryOn.outfit = w.equipped_outfit;
+  tryOn.avatarColor = w.avatar_color;
+}
+
+async function refreshBillboards(): Promise<void> {
+  try {
+    const res = await api.town.bootstrap();
+    slots.value = res.slots;
+  } catch {
+    // ignore
+  }
+}
+
+// ---------- 交互动作 ----------
+function teleportTo(x: number, y: number, label?: string): void {
+  localPlayer.x = x;
+  localPlayer.y = y;
+  walkTarget.value = null;
+  socketClient?.sendStateNow(true);
+  if (label) toast(`已抵达 ${label}`);
+}
+
+function triggerInteractive(target: InteractiveTarget): void {
+  if (target.type === 'billboard') {
+    selectedSlotId.value = target.slot.id;
+    activeModal.value = 'billboard';
+    return;
+  }
+  const spot = target.spot;
+  if (spot.kind === 'portal' && spot.route) {
+    if (spot.route !== '/' && !isActive()) {
+      requireLoginForAction('进入该站内空间需要先登录');
+      return;
+    }
+    void router.push(spot.route);
+    return;
+  }
+  if (spot.kind === 'checkin') {
+    activeModal.value = 'checkin';
+  } else if (spot.kind === 'jukebox') {
+    activeModal.value = 'jukebox';
+  } else if (spot.kind === 'notices') {
+    activeModal.value = 'notices';
+  } else if (spot.kind === 'shop') {
+    openShopModal();
+  } else if (spot.kind === 'job') {
+    selectedJobKey.value = spot.jobKey ?? 'gallery_guide';
+    workProgress.value = 0;
+    workActive.value = false;
+    activeModal.value = 'work';
+  }
+}
+
+function openShopModal(): void {
+  syncTryOnFromWallet();
+  activeModal.value = 'shop';
+  void nextTick(renderAvatarPreview);
+}
+
+function openDirectoryModal(): void {
+  dirTab.value = 'slots';
+  activeModal.value = 'directory';
+}
+
+function closeModal(): void {
+  activeModal.value = null;
+  stopWorkTimer();
+}
+
+// 广告牌点击统计与外链打开
+async function handleBillboardLinkClick(slot: TownBillboardSlot, order: TownBillboardOrder): Promise<void> {
+  void api.town.reportClick(slot.id).catch(() => {});
+  order.clicks += 1;
+  if (!order.link_url) return;
+  if (order.link_url.startsWith('/')) {
+    closeModal();
+    void router.push(order.link_url);
+  } else {
+    window.open(order.link_url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function openApplyForSlot(slot: TownBillboardSlot): void {
+  if (!requireLoginForAction('登录后即可认领路边广告位')) return;
+  selectedSlotId.value = slot.id;
+  applyForm.content_type = 'custom';
+  applyForm.artwork_id = me.value?.myPublishedArtworks[0]?.id ?? 0;
+  applyForm.title = '';
+  applyForm.subtitle = '';
+  applyForm.badge = '街区推荐';
+  applyForm.bg_color = '#1a1b2e';
+  applyForm.accent_color = '#e8734a';
+  applyForm.link_url = '';
+  applyForm.image_base64 = '';
+  activeModal.value = 'apply';
+}
+
+function handleApplyImageFile(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  if (file.size > 4.5 * 1024 * 1024) {
+    toast('图片不能超过 4.5MB');
+    input.value = '';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      applyForm.image_base64 = reader.result;
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitBillboardApply(): Promise<void> {
+  if (!selectedSlot.value) return;
+  if (!requireLoginForAction('请先登录后提交申请')) return;
+  if (!applyForm.title.trim()) {
+    toast('请填写广告标题');
+    return;
+  }
+  if (applyForm.content_type === 'artwork' && !applyForm.artwork_id) {
+    toast('请选择一件你已发布的作品');
+    return;
+  }
+  applyBusy.value = true;
+  try {
+    const res = await api.town.applyBillboard(selectedSlot.value.id, {
+      content_type: applyForm.content_type,
+      artwork_id: applyForm.content_type === 'artwork' ? applyForm.artwork_id : undefined,
+      title: applyForm.title.trim(),
+      subtitle: applyForm.subtitle.trim(),
+      badge: applyForm.badge.trim(),
+      bg_color: applyForm.bg_color,
+      accent_color: applyForm.accent_color,
+      link_url: applyForm.link_url.trim() || undefined,
+      image_base64: applyForm.content_type === 'custom' ? applyForm.image_base64 || undefined : undefined,
+    });
+    if (me.value) me.value.wallet.coins = res.coins;
+    toast('申请已提交！管理员审核通过后立即上架');
+    await loadMe();
+    dirTab.value = 'mine';
+    activeModal.value = 'directory';
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '提交申请失败');
+  } finally {
+    applyBusy.value = false;
+  }
+}
+
+// 每日打卡
+async function handleCheckin(): Promise<void> {
+  if (!requireLoginForAction('登录后即可每日打卡领虚拟币')) return;
+  checkinBusy.value = true;
+  try {
+    const res = await api.town.checkin();
+    addCoinFloat(`+${res.reward} 币`, '#fbbf24');
+    toast(`打卡成功！连续 ${res.streak} 天，获得 +${res.reward} 币`);
+    await loadMe();
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '打卡失败');
+  } finally {
+    checkinBusy.value = false;
+  }
+}
+
+// 轻量 3 秒打工互动
+function stopWorkTimer(): void {
+  if (workTickTimer) {
+    clearInterval(workTickTimer);
+    workTickTimer = null;
+  }
+  workActive.value = false;
+}
+
+function startWorkShift(): void {
+  if (!requireLoginForAction('登录后即可在街区打工赚币')) return;
+  const cd = liveCooldowns[selectedJobKey.value] ?? 0;
+  if (cd > 0) {
+    toast(`该岗位冷却中，还需 ${cd} 秒`);
+    return;
+  }
+  if ((me.value?.workRemaining ?? 1) <= 0) {
+    toast('今日打工次数已达上限，明天再来吧');
+    return;
+  }
+  workProgress.value = 0;
+  workActive.value = true;
+  stopWorkTimer();
+  workActive.value = true;
+  workTickTimer = setInterval(() => {
+    workProgress.value = Math.min(100, workProgress.value + 4);
+    if (workProgress.value >= 100) {
+      stopWorkTimer();
+      void finishWorkShift();
+    }
+  }, 120);
+}
+
+function boostWorkShift(): void {
+  if (!workActive.value) return;
+  workProgress.value = Math.min(100, workProgress.value + 16);
+  if (workProgress.value >= 100) {
+    stopWorkTimer();
+    void finishWorkShift();
+  }
+}
+
+async function finishWorkShift(): Promise<void> {
+  if (workBusy.value) return;
+  workBusy.value = true;
+  try {
+    const res = await api.town.work(selectedJobKey.value);
+    if (me.value) {
+      me.value.wallet.coins = res.coins;
+      me.value.workRemaining = res.workRemaining;
+    }
+    liveCooldowns[res.jobKey] = res.cooldownSec;
+    addCoinFloat(`+${res.reward} 币`, '#4ade80');
+    toast(`${res.jobName}完成！获得 +${res.reward} 币`);
+    workProgress.value = 0;
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '打工结算失败');
+    workProgress.value = 0;
+  } finally {
+    workBusy.value = false;
+  }
+}
+
+// 装扮商店购买与穿戴
+function previewItem(item: TownCosmeticDef): void {
+  if (item.category === 'hat') tryOn.hat = tryOn.hat === item.key ? null : item.key;
+  if (item.category === 'title') tryOn.title = tryOn.title === item.key ? null : item.key;
+  if (item.category === 'aura') tryOn.aura = tryOn.aura === item.key ? null : item.key;
+  if (item.category === 'outfit') tryOn.outfit = tryOn.outfit === item.key ? null : item.key;
+  renderAvatarPreview();
+}
+
+async function buyItem(item: TownCosmeticDef): Promise<void> {
+  if (!requireLoginForAction('登录后即可购买像素装扮')) return;
+  shopBusyKey.value = item.key;
+  try {
+    const res = await api.town.buyCosmetic(item.key);
+    if (me.value) {
+      me.value.wallet.coins = res.coins;
+      if (!me.value.ownedCosmetics.includes(item.key)) {
+        me.value.ownedCosmetics.push(item.key);
+      }
+    }
+    toast(`已购入「${item.name}」`);
+    // 购买后直接穿戴
+    await equipItem(item.category, item.key);
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '购买失败');
+  } finally {
+    shopBusyKey.value = null;
+  }
+}
+
+async function equipItem(
+  category: 'hat' | 'title' | 'aura' | 'outfit',
+  key: string | null,
+): Promise<void> {
+  if (!requireLoginForAction('登录后即可穿戴装扮')) return;
+  shopBusyKey.value = key ?? `clear-${category}`;
+  try {
+    const res = await api.town.equipAvatar({ [category]: key });
+    if (me.value) {
+      me.value.wallet.equipped_hat = res.equipped.hat;
+      me.value.wallet.equipped_title = res.equipped.title;
+      me.value.wallet.equipped_aura = res.equipped.aura;
+      me.value.wallet.equipped_outfit = res.equipped.outfit;
+      me.value.wallet.avatar_color = res.equipped.avatarColor;
+    }
+    syncTryOnFromWallet();
+    renderAvatarPreview();
+    toast(key ? '已穿戴并同步全街区' : '已卸下装扮');
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '穿戴失败');
+  } finally {
+    shopBusyKey.value = null;
+  }
+}
+
+async function selectAvatarColor(color: string): Promise<void> {
+  tryOn.avatarColor = color;
+  renderAvatarPreview();
+  if (!isActive()) return;
+  try {
+    const res = await api.town.equipAvatar({ avatar_color: color });
+    if (me.value) me.value.wallet.avatar_color = res.equipped.avatarColor;
+  } catch {
+    // ignore
+  }
+}
+
+function renderAvatarPreview(): void {
+  const canvas = previewCanvasRef.value;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawPixelAvatar(
+    ctx,
+    canvas.width / 2,
+    canvas.height / 2 + 22,
+    {
+      dir: 'down',
+      moving: false,
+      avatarColor: tryOn.avatarColor,
+      hat: tryOn.hat,
+      aura: tryOn.aura,
+      outfit: tryOn.outfit,
+      isGuest: false,
+    },
+    performance.now(),
+    2.2,
+  );
+}
+
+// 点歌与音乐开关
+async function toggleMusic(): Promise<void> {
+  musicOn.value = await audio.toggle();
+  toast(musicOn.value ? '街区音乐已开启' : '街区音乐已静音');
+}
+
+async function handleRequestTrack(track: TownTrackDef): Promise<void> {
+  if (!requireLoginForAction('登录后即可花币点歌并向全街区播报')) return;
+  jukeboxBusy.value = true;
+  try {
+    const res = await api.town.requestJukebox(track.id, jukeboxMessage.value.trim());
+    if (me.value) me.value.wallet.coins = res.coins;
+    jukeboxMessage.value = '';
+    toast(`点播《${track.title}》成功！`);
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '点歌失败');
+  } finally {
+    jukeboxBusy.value = false;
+  }
+}
+
+// 便利贴公告
+async function handleAddNotice(): Promise<void> {
+  if (!requireLoginForAction('登录后即可张贴社区便利贴')) return;
+  if (!noticeContent.value.trim()) {
+    toast('请输入便利贴内容');
+    return;
+  }
+  noticeBusy.value = true;
+  try {
+    await api.town.addNotice(noticeContent.value.trim(), noticeColor.value);
+    noticeContent.value = '';
+    toast('便利贴已贴上公告板');
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '发布便利贴失败');
+  } finally {
+    noticeBusy.value = false;
+  }
+}
+
+// 聊天与表情
+function submitChat(): void {
+  if (!requireLoginForAction('登录后即可发送头顶气泡聊天')) return;
+  const text = chatInput.value.trim();
+  if (!text) return;
+  socketClient?.sendChat(text);
+  chatInput.value = '';
+}
+
+function sendQuickEmote(key: string): void {
+  if (!requireLoginForAction('登录后即可发送街区表情')) return;
+  socketClient?.sendEmote(key);
+}
+
+// ---------- Canvas 点击、键盘、主循环 ----------
+function handleCanvasPointerDown(event: PointerEvent): void {
+  if (activeModal.value) return;
+  const canvas = canvasRef.value;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const worldX = cameraX + (event.clientX - rect.left);
+  const worldY = cameraY + (event.clientY - rect.top);
+
+  const hit = hitTestInteractive(worldX, worldY, slots.value);
+  if (hit) {
+    triggerInteractive(hit);
+    return;
+  }
+
+  walkTarget.value = {
+    x: Math.max(40, Math.min(TOWN_W - 40, worldX)),
+    y: Math.max(40, Math.min(TOWN_H - 40, worldY)),
+    until: performance.now() + 900,
+  };
+}
+
+function handleMinimapClick(event: MouseEvent): void {
+  const svg = event.currentTarget as SVGSVGElement;
+  const rect = svg.getBoundingClientRect();
+  const nx = (event.clientX - rect.left) / rect.width;
+  const ny = (event.clientY - rect.top) / rect.height;
+  const wx = Math.max(60, Math.min(TOWN_W - 60, nx * TOWN_W));
+  const wy = Math.max(60, Math.min(TOWN_H - 60, ny * TOWN_H));
+  walkTarget.value = { x: wx, y: wy, until: performance.now() + 900 };
+}
+
+function isTypingInInput(): boolean {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && activeModal.value) {
+    closeModal();
+    return;
+  }
+  if (isTypingInInput() || activeModal.value) return;
+
+  const k = event.key.toLowerCase();
+  if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+    keysPressed.add(k);
+    walkTarget.value = null;
+  } else if (k === 'e' && nearbyTarget.value) {
+    event.preventDefault();
+    triggerInteractive(nearbyTarget.value);
+  }
+}
+
+function onKeyUp(event: KeyboardEvent): void {
+  keysPressed.delete(event.key.toLowerCase());
+}
+
+function stepAndRender(ts: number): void {
+  if (document.visibilityState === 'hidden') {
+    rafId = 0;
+    return;
+  }
+  const dt = lastFrameTs ? Math.min(0.05, (ts - lastFrameTs) / 1000) : 0.016;
+  lastFrameTs = ts;
+
+  // 1. 本地角色移动（键盘 + D-pad + 点击寻路）
+  let vx = 0;
+  let vy = 0;
+  if (keysPressed.has('w') || keysPressed.has('arrowup') || dpadState.up) vy -= 1;
+  if (keysPressed.has('s') || keysPressed.has('arrowdown') || dpadState.down) vy += 1;
+  if (keysPressed.has('a') || keysPressed.has('arrowleft') || dpadState.left) vx -= 1;
+  if (keysPressed.has('d') || keysPressed.has('arrowright') || dpadState.right) vx += 1;
+
+  if (vx === 0 && vy === 0 && walkTarget.value) {
+    const dx = walkTarget.value.x - localPlayer.x;
+    const dy = walkTarget.value.y - localPlayer.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 10) {
+      walkTarget.value = null;
+    } else {
+      vx = dx / dist;
+      vy = dy / dist;
+    }
+  }
+
+  const speed = 240;
+  if (vx !== 0 || vy !== 0) {
+    const len = Math.hypot(vx, vy) || 1;
+    const nx = (vx / len) * speed * dt;
+    const ny = (vy / len) * speed * dt;
+    const moved = moveWithCollision(localPlayer.x, localPlayer.y, nx, ny);
+    const stuck = Math.abs(moved.x - localPlayer.x) < 0.05 && Math.abs(moved.y - localPlayer.y) < 0.05;
+    if (stuck) walkTarget.value = null;
+    localPlayer.x = moved.x;
+    localPlayer.y = moved.y;
+    localPlayer.moving = !stuck;
+    if (Math.abs(vx) > Math.abs(vy)) {
+      localPlayer.dir = vx < 0 ? 'left' : 'right';
+    } else {
+      localPlayer.dir = vy < 0 ? 'up' : 'down';
+    }
+  } else {
+    localPlayer.moving = false;
+  }
+
+  // 2. 附近互动检测
+  nearbyTarget.value = findNearbyInteractive(localPlayer.x, localPlayer.y, slots.value);
+
+  // 3. 清理过期飘字
+  for (let i = coinFloats.length - 1; i >= 0; i -= 1) {
+    if (coinFloats[i].expiresAt <= ts) coinFloats.splice(i, 1);
+  }
+
+  // 4. 画布尺寸与相机跟随
+  const canvas = canvasRef.value;
+  if (canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const viewW = canvas.clientWidth || window.innerWidth;
+    const viewH = canvas.clientHeight || window.innerHeight;
+    if (canvas.width !== Math.round(viewW * dpr) || canvas.height !== Math.round(viewH * dpr)) {
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+    }
+
+    const targetCamX = Math.max(0, Math.min(TOWN_W - viewW, localPlayer.x - viewW / 2));
+    const targetCamY = Math.max(0, Math.min(TOWN_H - viewH, localPlayer.y - viewH / 2));
+    cameraX += (targetCamX - cameraX) * Math.min(1, dt * 8);
+    cameraY += (targetCamY - cameraY) * Math.min(1, dt * 8);
+
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      const wallet = me.value?.wallet;
+      const selfAvatar: RenderAvatar = {
+        id: selfSocketId.value || 'local',
+        nickname: isActive() ? authState.user?.nickname || '我' : '游客（我）',
+        x: localPlayer.x,
+        y: localPlayer.y,
+        dir: localPlayer.dir,
+        moving: localPlayer.moving,
+        avatarColor: wallet?.avatar_color ?? '#e07a5f',
+        hat: wallet?.equipped_hat ?? null,
+        title: wallet?.equipped_title ?? null,
+        titleLabel: titleTextOf(wallet?.equipped_title ?? null),
+        aura: wallet?.equipped_aura ?? null,
+        outfit: wallet?.equipped_outfit ?? null,
+        isSelf: true,
+        isGuest: !isActive(),
+      };
+
+      const avatars: RenderAvatar[] = [
+        selfAvatar,
+        ...remotePlayers.value.map((p) => ({
+          ...p,
+          titleLabel: titleTextOf(p.title),
+        })),
+      ];
+
+      renderer.render(ctx, {
+        theme: theme.value,
+        now: ts,
+        camX: cameraX,
+        camY: cameraY,
+        viewW,
+        viewH,
+        slots: slots.value,
+        avatars,
+        nearby: nearbyTarget.value,
+        walkTarget: walkTarget.value,
+        chatBubbles,
+        emoteBubbles,
+        coinFloats,
+        onVisibleActiveBillboard: (slotId) => {
+          if (reportedImpressions.has(slotId)) return;
+          reportedImpressions.add(slotId);
+          void api.town.reportImpression(slotId).catch(() => {});
+        },
+      });
+      ctx.restore();
+    }
+  }
+
+  if (activeModal.value === 'shop') {
+    renderAvatarPreview();
+  }
+
+  rafId = window.requestAnimationFrame(stepAndRender);
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'hidden') {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    keysPressed.clear();
+  } else if (!rafId) {
+    lastFrameTs = 0;
+    rafId = window.requestAnimationFrame(stepAndRender);
+  }
+}
+
+// 登录状态变化时无缝刷新钱包并升级 WebSocket 会话
+watch(
+  () => `${authState.user?.id ?? 'guest'}:${authState.user?.status ?? ''}`,
+  () => {
+    void loadMe();
+    socketClient?.reconnect();
+  },
+);
+
+onMounted(() => {
+  void loadBootstrap();
+  void loadMe();
+
+  socketClient = createTownSocket({
+    getState: () => ({
+      x: localPlayer.x,
+      y: localPlayer.y,
+      dir: localPlayer.dir,
+      moving: localPlayer.moving,
+    }),
+    onJoined: (payload) => {
+      selfSocketId.value = payload.selfId;
+      remotePlayers.value = payload.players;
+      onlineCount.value = Math.max(1, payload.onlineCount);
+    },
+    onPlayers: (players, count) => {
+      remotePlayers.value = players;
+      onlineCount.value = Math.max(1, count);
+    },
+    onChat: (msg) => {
+      chatBubbles.set(msg.id, {
+        id: msg.id,
+        text: msg.text,
+        expiresAt: performance.now() + 6000,
+      });
+    },
+    onEmote: (msg) => {
+      const ts = performance.now();
+      emoteBubbles.set(msg.id, {
+        id: msg.id,
+        key: msg.key,
+        startedAt: ts,
+        expiresAt: ts + 2800,
+      });
+    },
+    onJukebox: (entry) => {
+      currentTrack.value = entry;
+      audio.setTrack(entry.track_id);
+      const msgPart = entry.message ? `「${entry.message}」` : '';
+      showBanner(`♪ ${entry.nickname} 点播了《${entry.track_title}》${msgPart}`);
+    },
+    onBillboardUpdated: () => {
+      reportedImpressions.clear();
+      void refreshBillboards();
+    },
+    onNoticeAdded: (notice) => {
+      notices.value = [notice, ...notices.value.filter((n) => n.id !== notice.id)].slice(0, 30);
+    },
+    onStatus: (st) => {
+      socketStatus.value = st;
+    },
+    onServerError: (code, message) => {
+      if (code === 'AUTH_REQUIRED') {
+        openAuth('login');
+      }
+      toast(message);
+    },
+  });
+  socketClient.start();
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  cooldownTimer = setInterval(() => {
+    for (const key of Object.keys(liveCooldowns)) {
+      if (liveCooldowns[key] > 0) liveCooldowns[key] -= 1;
+    }
+  }, 1000);
+
+  rafId = window.requestAnimationFrame(stepAndRender);
+});
+
+onBeforeUnmount(() => {
+  if (rafId) window.cancelAnimationFrame(rafId);
+  if (cooldownTimer) clearInterval(cooldownTimer);
+  if (bannerTimer) clearTimeout(bannerTimer);
+  stopWorkTimer();
+  socketClient?.stop();
+  renderer.dispose();
+  audio.dispose();
+  window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('keyup', onKeyUp);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+});
+
+function formatDate(ts: number | null): string {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleDateString('zh-CN');
+}
+
+const ORDER_STATUS_LABEL: Record<string, string> = {
+  pending: '待审核',
+  active: '投放中',
+  rejected: '已驳回（已退币）',
+  expired: '已到期',
+  removed: '已下架',
+};
+</script>
+
+<template>
+  <div class="town-root">
+    <canvas
+      ref="canvasRef"
+      class="town-canvas"
+      @pointerdown="handleCanvasPointerDown"
+    />
+
+    <!-- 顶部精简 HUD -->
+    <div class="town-topbar">
+      <div class="town-topbar-group">
+        <button class="town-pill" @click="router.push('/')">← 首页</button>
+        <div class="town-pill">
+          <span class="town-status-dot" :class="socketStatus"></span>
+          <span>2D 像素街区</span>
+          <span style="color: var(--muted)">· {{ onlineCount }} 人在线</span>
+        </div>
+        <button class="town-pill town-jukebox-bar" @click="activeModal = 'jukebox'">
+          <span class="town-jukebox-note">♪</span>
+          <span>{{ currentTrack ? currentTrack.track_title : '点歌台待播' }}</span>
+        </button>
+        <button class="town-pill" :title="musicOn ? '静音' : '开启街区音乐'" @click="toggleMusic">
+          {{ musicOn ? '🔊 音乐开' : '🔇 静音' }}
+        </button>
+      </div>
+
+      <div class="town-topbar-group">
+        <ThemeToggle />
+        <button
+          v-if="isLoggedActive && me"
+          class="town-pill gold"
+          @click="activeModal = 'checkin'"
+        >
+          ★ {{ me.wallet.coins }} 币
+        </button>
+        <button
+          v-else
+          class="town-pill accent"
+          @click="openAuth('login')"
+        >
+          游客观光 · 登录解锁互动
+        </button>
+        <button class="town-pill" @click="openShopModal">装扮店</button>
+        <button class="town-pill" @click="openDirectoryModal">广告牌 (18)</button>
+        <button class="town-pill" @click="activeModal = 'notices'">公告板</button>
+        <button v-if="isAdmin()" class="town-pill" @click="router.push('/admin/town')">街区后台</button>
+      </div>
+    </div>
+
+    <!-- 点歌广播弹幕 -->
+    <div v-if="bannerText" class="town-banner">{{ bannerText }}</div>
+
+    <!-- 右上角迷你像素地图 -->
+    <aside class="town-minimap-box">
+      <div class="town-minimap-head">
+        <span>街区小地图</span>
+        <span>点击寻路/传送</span>
+      </div>
+      <svg
+        class="town-minimap-svg"
+        :viewBox="`0 0 ${TOWN_W} ${TOWN_H}`"
+        @click="handleMinimapClick"
+      >
+        <rect x="90" y="834" :width="TOWN_W - 180" height="148" fill="rgba(148,163,184,0.22)" />
+        <rect x="1210" y="390" width="180" height="1300" fill="rgba(148,163,184,0.22)" />
+        <rect x="960" y="675" width="680" height="470" rx="30" fill="rgba(251,191,36,0.16)" />
+        <rect
+          v-for="b in BUILDINGS"
+          :key="b.id"
+          :x="b.x"
+          :y="b.y"
+          :width="b.w"
+          :height="b.h"
+          rx="18"
+          fill="rgba(148,163,184,0.38)"
+        />
+        <rect
+          v-for="slot in slots"
+          :key="slot.id"
+          :x="slot.x"
+          :y="slot.y"
+          :width="Math.max(55, slot.w)"
+          :height="Math.max(45, slot.h)"
+          :fill="slot.order ? '#fbbf24' : 'rgba(232,115,74,0.55)'"
+        />
+        <circle
+          v-for="p in remotePlayers"
+          :key="p.id"
+          :cx="p.x"
+          :cy="p.y"
+          r="34"
+          fill="#38bdf8"
+        />
+        <circle :cx="localPlayer.x" :cy="localPlayer.y" r="44" fill="#e8734a" stroke="#fff" stroke-width="14" />
+      </svg>
+      <div class="town-tp-grid">
+        <button
+          v-for="lm in TELEPORT_LANDMARKS"
+          :key="lm.id"
+          class="town-tp-btn"
+          @click="teleportTo(lm.x, lm.y, lm.name)"
+        >
+          {{ lm.name }}
+        </button>
+      </div>
+    </aside>
+
+    <!-- 靠近互动提示 -->
+    <div
+      v-if="nearbyTarget && !activeModal"
+      class="town-nearby-bar"
+      @click="triggerInteractive(nearbyTarget)"
+    >
+      <span class="town-nearby-key">E</span>
+      <div>
+        <div class="town-nearby-text">
+          {{ nearbyTarget.type === 'billboard' ? nearbyTarget.slot.name : nearbyTarget.spot.label }}
+        </div>
+        <div class="town-nearby-sub">
+          {{
+            nearbyTarget.type === 'billboard'
+              ? (nearbyTarget.slot.order ? nearbyTarget.slot.order.title : `空置招租 · ${nearbyTarget.slot.price_coins} 币`)
+              : nearbyTarget.spot.hint
+          }}
+        </div>
+      </div>
+    </div>
+
+    <!-- 移动端方向键 -->
+    <div class="town-dpad">
+      <div></div>
+      <button
+        class="town-dpad-btn"
+        @pointerdown.prevent="dpadState.up = true"
+        @pointerup="dpadState.up = false"
+        @pointerleave="dpadState.up = false"
+      >▲</button>
+      <div></div>
+      <button
+        class="town-dpad-btn"
+        @pointerdown.prevent="dpadState.left = true"
+        @pointerup="dpadState.left = false"
+        @pointerleave="dpadState.left = false"
+      >◀</button>
+      <div></div>
+      <button
+        class="town-dpad-btn"
+        @pointerdown.prevent="dpadState.right = true"
+        @pointerup="dpadState.right = false"
+        @pointerleave="dpadState.right = false"
+      >▶</button>
+      <div></div>
+      <button
+        class="town-dpad-btn"
+        @pointerdown.prevent="dpadState.down = true"
+        @pointerup="dpadState.down = false"
+        @pointerleave="dpadState.down = false"
+      >▼</button>
+      <div></div>
+    </div>
+
+    <!-- 底部气泡聊天与快捷表情栏 -->
+    <div class="town-bottom-bar">
+      <form class="town-chat-form" @submit.prevent="submitChat">
+        <input
+          v-model="chatInput"
+          class="town-chat-input"
+          maxlength="60"
+          :placeholder="isLoggedActive ? '发条气泡消息（回车发送）' : '登录后即可发气泡消息'"
+        />
+        <button type="submit" class="btn btn-sm btn-primary">发送</button>
+      </form>
+      <div class="town-emote-row">
+        <button
+          v-for="em in quickEmotes"
+          :key="em.key"
+          type="button"
+          class="town-emote-btn"
+          @click="sendQuickEmote(em.key)"
+        >
+          {{ em.label }}
+        </button>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 1：广告牌详情 ===================== -->
+    <div v-if="activeModal === 'billboard' && selectedSlot" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal">
+        <div class="town-modal-head">
+          <div>
+            <h2>{{ selectedSlot.name }}</h2>
+            <p class="town-modal-sub">
+              {{ ZONE_LABELS[selectedSlot.zone] ?? selectedSlot.zone }} ·
+              {{ TIER_LABELS[selectedSlot.tier] ?? selectedSlot.tier }} ·
+              认领价 {{ selectedSlot.price_coins }} 币 / {{ selectedSlot.duration_days }} 天
+            </p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <template v-if="selectedSlot.order">
+          <div
+            class="town-bb-preview"
+            :style="{ background: selectedSlot.order.bg_color }"
+          >
+            <img
+              v-if="selectedSlot.order.image_url"
+              :src="selectedSlot.order.image_url"
+              :alt="selectedSlot.order.title"
+            />
+            <div class="town-bb-preview-overlay">
+              <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px">
+                <span
+                  v-if="selectedSlot.order.badge"
+                  style="padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; color: #0b0a0d"
+                  :style="{ background: selectedSlot.order.accent_color }"
+                >{{ selectedSlot.order.badge }}</span>
+                <strong style="font-size: 16px">{{ selectedSlot.order.title }}</strong>
+              </div>
+              <p v-if="selectedSlot.order.subtitle" style="font-size: 13px; opacity: 0.88">
+                {{ selectedSlot.order.subtitle }}
+              </p>
+            </div>
+          </div>
+
+          <div class="town-row" style="justify-content: space-between; margin-bottom: 14px; font-size: 12.5px; color: var(--muted)">
+            <span>投放方：{{ selectedSlot.order.source === 'admin_direct' ? '官方/合作投放' : (selectedSlot.order.owner_nickname || '街区居民') }}</span>
+            <span>曝光 {{ selectedSlot.order.impressions }} · 点击 {{ selectedSlot.order.clicks }} · 截止 {{ formatDate(selectedSlot.order.ends_at) }}</span>
+          </div>
+
+          <div class="town-row">
+            <button
+              v-if="selectedSlot.order.link_url"
+              class="btn btn-primary"
+              @click="handleBillboardLinkClick(selectedSlot, selectedSlot.order)"
+            >
+              {{ selectedSlot.order.link_url.startsWith('/') ? '前往站内页面' : '访问广告链接 ↗' }}
+            </button>
+            <button class="btn" @click="openApplyForSlot(selectedSlot)">排队认领此广告位</button>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="town-card" style="text-align: center; padding: 26px; margin-bottom: 14px">
+            <p style="font-size: 15px; font-weight: 700; margin-bottom: 6px">该黄金点位当前虚位以待</p>
+            <p style="font-size: 13px; color: var(--muted)">
+              支持展示你的已发布站内画作，或上传自定义图文海报与链接。审核通过即全街区实时展示！
+            </p>
+          </div>
+          <button class="btn btn-primary" @click="openApplyForSlot(selectedSlot)">
+            认领此广告位（{{ selectedSlot.price_coins }} 币）
+          </button>
+        </template>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 2：认领申请表单 ===================== -->
+    <div v-if="activeModal === 'apply' && selectedSlot" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal">
+        <div class="town-modal-head">
+          <div>
+            <h2>认领广告位：{{ selectedSlot.name }}</h2>
+            <p class="town-modal-sub">
+              费用 {{ selectedSlot.price_coins }} 币（投放 {{ selectedSlot.duration_days }} 天）·
+              当前余额 {{ me?.wallet.coins ?? 0 }} 币 · 驳回自动全额退币
+            </p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <div class="town-tabs">
+          <button
+            class="town-tab"
+            :class="{ active: applyForm.content_type === 'custom' }"
+            @click="applyForm.content_type = 'custom'"
+          >自定义图文/外链</button>
+          <button
+            class="town-tab"
+            :class="{ active: applyForm.content_type === 'artwork' }"
+            @click="applyForm.content_type = 'artwork'"
+          >绑定我的已发布作品</button>
+        </div>
+
+        <form @submit.prevent="submitBillboardApply">
+          <div v-if="applyForm.content_type === 'artwork'" class="town-field">
+            <label>选择已发布作品</label>
+            <select v-model.number="applyForm.artwork_id" class="town-select">
+              <option :value="0" disabled>请选择作品</option>
+              <option
+                v-for="art in me?.myPublishedArtworks ?? []"
+                :key="art.id"
+                :value="art.id"
+              >#{{ art.id }} {{ art.title }}</option>
+            </select>
+          </div>
+
+          <div v-else class="town-field">
+            <label>广告图片（可选，PNG/JPG/WebP，自动压缩至 800px）</label>
+            <input type="file" accept="image/png,image/jpeg,image/webp" class="town-input" @change="handleApplyImageFile" />
+            <img
+              v-if="applyForm.image_base64"
+              :src="applyForm.image_base64"
+              alt="preview"
+              style="max-height: 120px; border-radius: 8px; object-fit: cover; margin-top: 6px"
+            />
+          </div>
+
+          <div class="town-field">
+            <label>标题（必填，最多 36 字）</label>
+            <input v-model="applyForm.title" class="town-input" maxlength="36" required placeholder="例如：欢迎来我的个人画展！" />
+          </div>
+
+          <div class="town-grid-2">
+            <div class="town-field">
+              <label>副标题（可选，最多 64 字）</label>
+              <input v-model="applyForm.subtitle" class="town-input" maxlength="64" placeholder="补充一句简介或口号" />
+            </div>
+            <div class="town-field">
+              <label>角标徽章（可选，最多 12 字）</label>
+              <input v-model="applyForm.badge" class="town-input" maxlength="12" placeholder="例如：新品 / 画展" />
+            </div>
+          </div>
+
+          <div class="town-field">
+            <label>跳转链接（可选，仅支持 https://、http:// 或站内 / 路径）</label>
+            <input v-model="applyForm.link_url" class="town-input" maxlength="300" placeholder="例如：/hall 或 https://example.com" />
+          </div>
+
+          <div class="town-grid-2">
+            <div class="town-field">
+              <label>背景色</label>
+              <input v-model="applyForm.bg_color" type="color" class="town-input" style="height: 38px; padding: 4px" />
+            </div>
+            <div class="town-field">
+              <label>霓虹边框/徽章色</label>
+              <input v-model="applyForm.accent_color" type="color" class="town-input" style="height: 38px; padding: 4px" />
+            </div>
+          </div>
+
+          <div class="town-row" style="justify-content: flex-end; margin-top: 12px">
+            <button type="button" class="btn" @click="closeModal">取消</button>
+            <button type="submit" class="btn btn-primary" :disabled="applyBusy">
+              {{ applyBusy ? '提交中…' : `扣除 ${selectedSlot.price_coins} 币并提交审核` }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 3：18 块广告位总览与我的订单 ===================== -->
+    <div v-if="activeModal === 'directory'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal wide">
+        <div class="town-modal-head">
+          <div>
+            <h2>街区广告牌矩阵（18 块）</h2>
+            <p class="town-modal-sub">涵盖中心广场巨屏、商业大道灯箱、美术馆展板、游戏霓虹牌与公园海报</p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <div class="town-tabs">
+          <button class="town-tab" :class="{ active: dirTab === 'slots' }" @click="dirTab = 'slots'">全部点位</button>
+          <button v-if="isLoggedActive" class="town-tab" :class="{ active: dirTab === 'mine' }" @click="dirTab = 'mine'">
+            我的认领记录 ({{ me?.myOrders.length ?? 0 }})
+          </button>
+        </div>
+
+        <template v-if="dirTab === 'slots'">
+          <div class="town-tabs">
+            <button class="town-tab" :class="{ active: dirZone === 'all' }" @click="dirZone = 'all'">全部</button>
+            <button
+              v-for="(label, key) in ZONE_LABELS"
+              :key="key"
+              class="town-tab"
+              :class="{ active: dirZone === key }"
+              @click="dirZone = key"
+            >{{ label }}</button>
+          </div>
+
+          <div class="town-grid-2">
+            <div v-for="slot in filteredSlots" :key="slot.id" class="town-card">
+              <div class="town-row" style="justify-content: space-between; margin-bottom: 6px">
+                <strong style="font-size: 13.5px">{{ slot.name }}</strong>
+                <span style="font-size: 11.5px; color: var(--gold-hi)">{{ slot.price_coins }} 币/{{ slot.duration_days }}天</span>
+              </div>
+              <p style="font-size: 12px; color: var(--muted); margin-bottom: 8px">
+                {{ slot.order ? `在投：${slot.order.title}（曝光 ${slot.order.impressions} / 点击 ${slot.order.clicks}）` : '空置招租中' }}
+              </p>
+              <div class="town-row">
+                <button
+                  class="btn btn-sm"
+                  @click="() => { teleportTo(slot.x + slot.w / 2, slot.y + slot.h + 44, slot.name); closeModal(); }"
+                >前往查看</button>
+                <button
+                  class="btn btn-sm btn-primary"
+                  @click="() => { selectedSlotId = slot.id; activeModal = 'billboard'; }"
+                >{{ slot.order ? '详情' : '立即认领' }}</button>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-if="!me?.myOrders.length" class="town-card" style="text-align: center; color: var(--muted)">
+            暂无广告认领记录，去选一块心仪的路边广告牌吧！
+          </div>
+          <div v-else style="display: flex; flex-direction: column; gap: 8px">
+            <div v-for="ord in me.myOrders" :key="ord.id" class="town-card">
+              <div class="town-row" style="justify-content: space-between">
+                <strong>{{ ord.title }}</strong>
+                <span style="font-size: 12px; color: var(--accent)">{{ ORDER_STATUS_LABEL[ord.status] ?? ord.status }}</span>
+              </div>
+              <p style="font-size: 12px; color: var(--muted); margin-top: 4px">
+                点位：{{ ord.slot_name || ord.slot_id }} · 花费 {{ ord.cost_coins }} 币 · 曝光 {{ ord.impressions }} / 点击 {{ ord.clicks }}
+              </p>
+              <p v-if="ord.review_note" style="font-size: 12px; color: var(--warn-fg); margin-top: 4px">
+                审核备注：{{ ord.review_note }}
+              </p>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 4：街区打工赚币 ===================== -->
+    <div v-if="activeModal === 'work'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal">
+        <div class="town-modal-head">
+          <div>
+            <h2>街区打工站</h2>
+            <p class="town-modal-sub">
+              今日剩余打工次数：{{ me ? `${me.workRemaining} / ${me.dailyWorkLimit}` : '登录后解锁（每日 12 次）' }}
+            </p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <div class="town-grid-2" style="margin-bottom: 14px">
+          <div
+            v-for="job in jobs"
+            :key="job.key"
+            class="town-card"
+            :class="{ highlight: selectedJobKey === job.key }"
+            style="cursor: pointer"
+            @click="selectedJobKey = job.key"
+          >
+            <div class="town-row" style="justify-content: space-between">
+              <strong>{{ job.name }}</strong>
+              <span style="color: var(--ok-fg); font-weight: 700">+{{ job.rewardCoins }} 币</span>
+            </div>
+            <p style="font-size: 12px; color: var(--muted); margin-top: 4px">{{ job.description }}</p>
+            <p style="font-size: 11.5px; color: var(--warn-fg); margin-top: 6px">
+              {{ (liveCooldowns[job.key] ?? 0) > 0 ? `冷却剩余 ${liveCooldowns[job.key]} 秒` : `冷却 ${job.cooldownSec} 秒 · 可开工` }}
+            </p>
+          </div>
+        </div>
+
+        <div v-for="job in jobs.filter((j) => j.key === selectedJobKey)" :key="job.key" class="town-card">
+          <div class="town-row" style="justify-content: space-between">
+            <strong>当前岗位：{{ job.name }}</strong>
+            <span style="font-size: 12.5px; color: var(--gold-hi)">奖励 +{{ job.rewardCoins }} 币</span>
+          </div>
+          <div class="town-work-progress">
+            <div class="town-work-fill" :style="{ width: `${workProgress}%` }"></div>
+          </div>
+          <div class="town-row" style="justify-content: space-between">
+            <span style="font-size: 12px; color: var(--muted)">
+              {{ workActive ? '正在开工！连续点击加速完成' : '点击开始 3 秒轻量打工任务' }}
+            </span>
+            <button
+              v-if="!workActive"
+              class="btn btn-primary"
+              :disabled="workBusy || (liveCooldowns[job.key] ?? 0) > 0"
+              @click="startWorkShift"
+            >
+              {{ (liveCooldowns[job.key] ?? 0) > 0 ? `冷却中 (${liveCooldowns[job.key]}s)` : `开始${job.actionLabel}` }}
+            </button>
+            <button v-else class="btn btn-primary" @click="boostWorkShift">
+              ⚡ 点击加速 ({{ workProgress }}%)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 5：像素潮品装扮商店 ===================== -->
+    <div v-if="activeModal === 'shop'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal wide">
+        <div class="town-modal-head">
+          <div>
+            <h2>像素潮品店 & 换装间</h2>
+            <p class="town-modal-sub">
+              余额：{{ me ? `${me.wallet.coins} 币` : '游客可自由试穿预览，登录后购买穿戴实时同步全街区' }}
+            </p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <div class="town-shop-layout">
+          <div class="town-avatar-stage">
+            <canvas ref="previewCanvasRef" width="150" height="150" />
+            <div v-if="titleTextOf(tryOn.title)" style="font-size: 11.5px; color: var(--gold-hi); font-weight: 700">
+              「{{ titleTextOf(tryOn.title) }}」
+            </div>
+            <div style="font-size: 11.5px; color: var(--muted)">角色基础配色</div>
+            <div class="town-swatch-row">
+              <button
+                v-for="color in avatarColors"
+                :key="color"
+                class="town-swatch"
+                :class="{ active: tryOn.avatarColor === color }"
+                :style="{ background: color }"
+                @click="selectAvatarColor(color)"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div class="town-tabs">
+              <button class="town-tab" :class="{ active: shopCategory === 'hat' }" @click="shopCategory = 'hat'">帽子</button>
+              <button class="town-tab" :class="{ active: shopCategory === 'title' }" @click="shopCategory = 'title'">头顶称号</button>
+              <button class="town-tab" :class="{ active: shopCategory === 'aura' }" @click="shopCategory = 'aura'">脚下光环</button>
+              <button class="town-tab" :class="{ active: shopCategory === 'outfit' }" @click="shopCategory = 'outfit'">像素服饰</button>
+            </div>
+
+            <div class="town-grid-2">
+              <div v-for="item in filteredCosmetics" :key="item.key" class="town-card">
+                <div class="town-row" style="justify-content: space-between; margin-bottom: 4px">
+                  <div class="town-row" style="gap: 6px">
+                    <span
+                      style="width: 10px; height: 10px; border-radius: 50%; display: inline-block"
+                      :style="{ background: item.previewColor }"
+                    ></span>
+                    <strong style="font-size: 13.5px">{{ item.name }}</strong>
+                  </div>
+                  <span style="font-size: 12px; color: var(--gold-hi)">{{ item.price }} 币</span>
+                </div>
+                <p style="font-size: 12px; color: var(--muted); margin-bottom: 10px">{{ item.description }}</p>
+                <div class="town-row">
+                  <button class="btn btn-sm" @click="previewItem(item)">试穿</button>
+                  <template v-if="ownedSet.has(item.key)">
+                    <button
+                      v-if="
+                        me?.wallet.equipped_hat === item.key ||
+                        me?.wallet.equipped_title === item.key ||
+                        me?.wallet.equipped_aura === item.key ||
+                        me?.wallet.equipped_outfit === item.key
+                      "
+                      class="btn btn-sm"
+                      :disabled="shopBusyKey !== null"
+                      @click="equipItem(item.category, null)"
+                    >卸下</button>
+                    <button
+                      v-else
+                      class="btn btn-sm btn-primary"
+                      :disabled="shopBusyKey !== null"
+                      @click="equipItem(item.category, item.key)"
+                    >穿戴</button>
+                  </template>
+                  <button
+                    v-else
+                    class="btn btn-sm btn-primary"
+                    :disabled="shopBusyKey !== null"
+                    @click="buyItem(item)"
+                  >购买</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 6：每日打卡亭 ===================== -->
+    <div v-if="activeModal === 'checkin'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal">
+        <div class="town-modal-head">
+          <div>
+            <h2>每日打卡亭</h2>
+            <p class="town-modal-sub">每日按北京时间连签领虚拟币：50 币 + 连续天数 × 10（单日封顶 120 币）</p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <div class="town-streak-grid">
+          <div
+            v-for="day in 7"
+            :key="day"
+            class="town-streak-day"
+            :class="{
+              done: (me?.wallet.checkin_streak ?? 0) >= day,
+              next: !me?.checkedInToday && ((me?.wallet.checkin_streak ?? 0) + 1 === day || (day === 7 && (me?.wallet.checkin_streak ?? 0) >= 7)),
+            }"
+          >
+            <div style="color: var(--muted)">第 {{ day }} 天</div>
+            <div style="font-weight: 800; color: var(--gold-hi); margin-top: 3px">+{{ Math.min(120, 50 + day * 10) }}</div>
+          </div>
+        </div>
+
+        <div class="town-row" style="justify-content: space-between; margin-top: 12px">
+          <span style="font-size: 13px; color: var(--muted)">
+            {{
+              me
+                ? `当前余额 ${me.wallet.coins} 币 · 已连签 ${me.wallet.checkin_streak} 天`
+                : '登录后立刻领取新居民 100 初始币 + 今日打卡奖励'
+            }}
+          </span>
+          <button
+            class="btn btn-primary"
+            :disabled="checkinBusy || Boolean(me?.checkedInToday)"
+            @click="handleCheckin"
+          >
+            {{ me?.checkedInToday ? '今日已打卡 ✓' : `立即打卡（+${me?.nextCheckinReward ?? 60} 币）` }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 7：街角音乐点歌台 ===================== -->
+    <div v-if="activeModal === 'jukebox'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal">
+        <div class="town-modal-head">
+          <div>
+            <h2>街角合成器点歌台</h2>
+            <p class="town-modal-sub">内置纯 WebAudio 氛围曲库，花 20 币点歌即刻全街区播报弹幕</p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <div class="town-card" style="margin-bottom: 12px">
+          <div class="town-row" style="justify-content: space-between">
+            <div>
+              <div style="font-size: 12px; color: var(--muted)">当前播放</div>
+              <strong style="font-size: 15px">{{ currentTrack ? currentTrack.track_title : '日落 Lo-Fi（默认待机）' }}</strong>
+              <p v-if="currentTrack?.message" style="font-size: 12.5px; color: var(--accent); margin-top: 2px">
+                {{ currentTrack.nickname }} 留言：「{{ currentTrack.message }}」
+              </p>
+            </div>
+            <button class="btn btn-sm" @click="toggleMusic">{{ musicOn ? '🔊 静音' : '🔇 开启声音' }}</button>
+          </div>
+        </div>
+
+        <div class="town-field">
+          <label>点歌寄语（可选，最多 30 字，将全街区广播）</label>
+          <input v-model="jukeboxMessage" class="town-input" maxlength="30" placeholder="送给此刻逛街的每一位朋友～" />
+        </div>
+
+        <div class="town-grid-2">
+          <div v-for="tr in tracks" :key="tr.id" class="town-card">
+            <div class="town-row" style="justify-content: space-between">
+              <strong>{{ tr.title }}</strong>
+              <span style="font-size: 11.5px; color: var(--muted)">{{ tr.mood }} · {{ tr.bpm }} BPM</span>
+            </div>
+            <div class="town-row" style="justify-content: space-between; margin-top: 10px">
+              <button class="btn btn-sm" @click="() => { audio.setTrack(tr.id); if (!musicOn) void toggleMusic(); }">试听</button>
+              <button class="btn btn-sm btn-primary" :disabled="jukeboxBusy" @click="handleRequestTrack(tr)">
+                点播 ({{ tr.costCoins }} 币)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="trackQueue.length" style="margin-top: 12px; font-size: 12px; color: var(--muted)">
+          待播队列：{{ trackQueue.map((q) => `《${q.track_title}》(${q.nickname})`).join(' → ') }}
+        </div>
+      </div>
+    </div>
+
+    <!-- ===================== 弹窗 8：涂鸦公告板 ===================== -->
+    <div v-if="activeModal === 'notices'" class="town-modal-mask" @click.self="closeModal">
+      <div class="town-modal wide">
+        <div class="town-modal-head">
+          <div>
+            <h2>社区涂鸦公告板</h2>
+            <p class="town-modal-sub">贴一张彩色便利贴，和逛街的创作者打个招呼</p>
+          </div>
+          <button class="town-close-btn" @click="closeModal">×</button>
+        </div>
+
+        <form class="town-card" @submit.prevent="handleAddNotice">
+          <div class="town-field">
+            <textarea
+              v-model="noticeContent"
+              class="town-textarea"
+              rows="2"
+              maxlength="100"
+              placeholder="写下你的近况、作品安利或街区留言（最多 100 字）…"
+            />
+          </div>
+          <div class="town-row" style="justify-content: space-between">
+            <div class="town-row" style="gap: 6px">
+              <button
+                v-for="c in noticeColors"
+                :key="c"
+                type="button"
+                class="town-swatch"
+                :class="{ active: noticeColor === c }"
+                :style="{ background: c }"
+                @click="noticeColor = c"
+              />
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary" :disabled="noticeBusy">
+              {{ noticeBusy ? '张贴中…' : '贴上便利贴' }}
+            </button>
+          </div>
+        </form>
+
+        <div class="town-notes-grid">
+          <div
+            v-for="n in notices"
+            :key="n.id"
+            class="town-sticky"
+            :style="{ background: n.color }"
+          >
+            <div class="town-sticky-body">{{ n.content }}</div>
+            <div class="town-sticky-meta">
+              <span>{{ n.nickname }}</span>
+              <span>{{ formatDate(n.created_at) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
