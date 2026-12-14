@@ -2,46 +2,46 @@
 
 export const TOWN_SPRITE_URLS = {
   // 5 座主建筑
-  buildingMuseum: '/town/sprites/building-museum.webp',
-  buildingBoutique: '/town/sprites/building-boutique.webp',
-  buildingStudio: '/town/sprites/building-studio.webp',
-  buildingArcade: '/town/sprites/building-arcade.webp',
-  buildingZooGate: '/town/sprites/building-zoo-gate.webp',
+  buildingMuseum: '/town-sprites/building-museum.webp',
+  buildingBoutique: '/town-sprites/building-boutique.webp',
+  buildingStudio: '/town-sprites/building-studio.webp',
+  buildingArcade: '/town-sprites/building-arcade.webp',
+  buildingZooGate: '/town-sprites/building-zoo-gate.webp',
 
   // 8 座互动亭摊与打工点
-  kioskCheckin: '/town/sprites/kiosk-checkin.webp',
-  kioskJukebox: '/town/sprites/kiosk-jukebox.webp',
-  kioskNotices: '/town/sprites/kiosk-notices.webp',
-  kioskShopStand: '/town/sprites/kiosk-shop-stand.webp',
-  kioskCoffee: '/town/sprites/kiosk-coffee.webp',
-  kioskFlyer: '/town/sprites/kiosk-flyer.webp',
-  kioskGuide: '/town/sprites/kiosk-guide.webp',
-  kioskRepair: '/town/sprites/kiosk-repair.webp',
+  kioskCheckin: '/town-sprites/kiosk-checkin.webp',
+  kioskJukebox: '/town-sprites/kiosk-jukebox.webp',
+  kioskNotices: '/town-sprites/kiosk-notices.webp',
+  kioskShopStand: '/town-sprites/kiosk-shop-stand.webp',
+  kioskCoffee: '/town-sprites/kiosk-coffee.webp',
+  kioskFlyer: '/town-sprites/kiosk-flyer.webp',
+  kioskGuide: '/town-sprites/kiosk-guide.webp',
+  kioskRepair: '/town-sprites/kiosk-repair.webp',
 
   // 地标与自然植被
-  landmarkFountain: '/town/sprites/landmark-fountain.webp',
-  treeOak: '/town/sprites/tree-oak.webp',
-  treeMaple: '/town/sprites/tree-maple.webp',
-  treeBlossom: '/town/sprites/tree-blossom.webp',
-  treePine: '/town/sprites/tree-pine.webp',
-  bushGreen: '/town/sprites/bush-green.webp',
-  bushFlowers: '/town/sprites/bush-flowers.webp',
-  flowerbed: '/town/sprites/flowerbed.webp',
+  landmarkFountain: '/town-sprites/landmark-fountain.webp',
+  treeOak: '/town-sprites/tree-oak.webp',
+  treeMaple: '/town-sprites/tree-maple.webp',
+  treeBlossom: '/town-sprites/tree-blossom.webp',
+  treePine: '/town-sprites/tree-pine.webp',
+  bushGreen: '/town-sprites/bush-green.webp',
+  bushFlowers: '/town-sprites/bush-flowers.webp',
+  flowerbed: '/town-sprites/flowerbed.webp',
 
   // 街道装饰小道具
-  propLamp: '/town/sprites/prop-lamp.webp',
-  propBench: '/town/sprites/prop-bench.webp',
-  propPlanter: '/town/sprites/prop-planter.webp',
-  propCafeTable: '/town/sprites/prop-cafe-table.webp',
-  propSignpost: '/town/sprites/prop-signpost.webp',
-  propCrates: '/town/sprites/prop-crates.webp',
-  propArcadeCab: '/town/sprites/prop-arcade-cab.webp',
+  propLamp: '/town-sprites/prop-lamp.webp',
+  propBench: '/town-sprites/prop-bench.webp',
+  propPlanter: '/town-sprites/prop-planter.webp',
+  propCafeTable: '/town-sprites/prop-cafe-table.webp',
+  propSignpost: '/town-sprites/prop-signpost.webp',
+  propCrates: '/town-sprites/prop-crates.webp',
+  propArcadeCab: '/town-sprites/prop-arcade-cab.webp',
 
   // 4 张无缝地表像素平铺纹理
-  tileGrass: '/town/sprites/tile-grass.webp',
-  tilePlaza: '/town/sprites/tile-plaza.webp',
-  tileSidewalk: '/town/sprites/tile-sidewalk.webp',
-  tileRoad: '/town/sprites/tile-road.webp',
+  tileGrass: '/town-sprites/tile-grass.webp',
+  tilePlaza: '/town-sprites/tile-plaza.webp',
+  tileSidewalk: '/town-sprites/tile-sidewalk.webp',
+  tileRoad: '/town-sprites/tile-road.webp',
 } as const;
 
 export type TownSpriteKey = keyof typeof TOWN_SPRITE_URLS;
