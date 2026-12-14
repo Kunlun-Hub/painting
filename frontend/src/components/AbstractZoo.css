@@ -166,6 +166,15 @@ html[data-theme='light'] .wand-cursor.follow { color: #9a4a1c; }
   border: 1px solid var(--line);
 }
 
+.zoo-fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
 .creature {
   position: absolute;
   left: 0;
@@ -358,130 +367,6 @@ html[data-theme='light'] .wand-cursor.follow { color: #9a4a1c; }
   50% { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
 }
 
-/* ---------- 王者粒子 / 跟班金光粒子 ---------- */
-.king-particles,
-.follower-particles {
-  position: absolute;
-  left: 50%;
-  top: 52%;
-  /* 容器要比生物大一圈，否则粒子飞出范围会被裁 */
-  width: 240%;
-  height: 240%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  /* 粒子藏在涂鸦后面（涂鸦 z-index:2），从轮廓外缘飘出来 */
-  z-index: 1;
-  overflow: visible;
-  /* --r 由脚本按生物实际尺寸写入（见 buildCreatures），这里给个兜底 */
-  --r: 64px;
-}
-
-.king-particles i,
-.follower-particles i {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: var(--size);
-  height: var(--size);
-  margin-left: calc(var(--size) / -2);
-  margin-top: calc(var(--size) / -2);
-  border-radius: 50%;
-  /* 核心要偏饱和的橙金：王本体常常是亮白/浅色，纯白粒子会糊在上面看不见 */
-  background: radial-gradient(
-    circle,
-    #fffdf2 0%,
-    #ffe89a 28%,
-    #ffc22e 58%,
-    rgba(255, 150, 20, 0.45) 80%,
-    rgba(255, 140, 0, 0) 100%
-  );
-  box-shadow:
-    0 0 2px rgba(255, 250, 220, 1),
-    0 0 6px rgba(255, 215, 110, 0.85),
-    0 0 10px rgba(255, 170, 40, 0.35);
-  opacity: 0;
-  animation: particle-fly var(--duration) ease-out var(--delay) infinite;
-  will-change: transform, opacity;
-}
-
-/* 跟班粒子偏香槟金，和王者的饱和橙金区分开 */
-.follower-particles i {
-  background: radial-gradient(
-    circle,
-    #fffdf8 0%,
-    #ffedc2 30%,
-    #ffcf72 60%,
-    rgba(255, 168, 90, 0.45) 82%,
-    rgba(255, 150, 70, 0) 100%
-  );
-  box-shadow:
-    0 0 2px rgba(255, 252, 240, 1),
-    0 0 6px rgba(255, 225, 150, 0.9),
-    0 0 10px rgba(255, 180, 90, 0.38);
-  /* 每颗粒子用自己的 --dx/--dy（按涂鸦真实内容边缘逐方向计算） */
-  --dx: 40px;
-  --dy: 0px;
-  animation: follower-particle-fly var(--duration) ease-out var(--delay) infinite;
-}
-
-@keyframes follower-particle-fly {
-  0% {
-    transform: translate(0, 0) scale(0.3);
-    opacity: 0;
-  }
-  8% {
-    opacity: var(--peak);
-    transform: translate(calc(var(--dx) * 0.12), calc(var(--dy) * 0.12)) scale(1.1);
-  }
-  45% {
-    opacity: var(--peak);
-  }
-  82% {
-    opacity: calc(var(--peak) * 0.55);
-  }
-  100% {
-    transform: translate(var(--dx), var(--dy)) scale(0.85);
-    opacity: 0;
-  }
-}
-
-/*
- * 粒子在做完「迸出」那一下之后要保持尺寸（scale ≈ 1），
- * 只在最后才缩小淡出 —— 否则整段生命里只有一瞬是大颗的，
- * 看起来就像背景里的微弱尘埃。
- */
-@keyframes particle-fly {
-  0% {
-    transform: translate(0, 0) scale(0.3);
-    opacity: 0;
-  }
-  /* 从中心附近亮起，前半程被涂鸦挡住，飘出轮廓后才看得到 */
-  8% {
-    opacity: var(--peak);
-    transform:
-      translate(
-        calc(var(--cx) * var(--r) * 0.12),
-        calc(var(--cy) * var(--r) * 0.12)
-      )
-      scale(1.15);
-  }
-  45% {
-    opacity: var(--peak);
-  }
-  82% {
-    opacity: calc(var(--peak) * 0.55);
-  }
-  100% {
-    transform:
-      translate(
-        calc(var(--cx) * var(--r)),
-        calc(var(--cy) * var(--r))
-      )
-      scale(0.85);
-    opacity: 0;
-  }
-}
-
 /* 第二层：更短的亮光线，反向慢转，让光线有层次感 */
 .king-glow::before {
   content: '';
@@ -563,52 +448,9 @@ html[data-theme='light'] .wand-cursor.follow { color: #9a4a1c; }
   filter: drop-shadow(0 5px 10px rgba(0, 0, 0, 0.55));
 }
 
-.rain-cloud .drops {
-  position: absolute;
-  left: 6%;
-  right: 6%;
-  top: 68%;
-  height: 72px;
-  pointer-events: none;
-}
-
-.rain-cloud .drops i {
-  position: absolute;
-  top: 0;
-  width: 2px;
-  height: var(--length, 10px);
-  border-radius: 999px;
-  background: linear-gradient(
-    180deg,
-    rgba(160, 190, 255, 0) 0%,
-    rgba(178, 210, 255, 0.95) 45%,
-    rgba(200, 225, 255, 0.55) 100%
-  );
-  opacity: 0;
-  animation: rain-fall var(--duration, 0.8s) linear var(--delay, 0s) infinite;
-  will-change: transform, opacity;
-}
-
 @keyframes cloud-sway {
   0%, 100% { transform: translateX(-50%) rotate(-1.6deg); }
   50% { transform: translateX(-50%) rotate(1.6deg); }
-}
-
-@keyframes rain-fall {
-  0% {
-    transform: translateY(-6px) scaleY(0.7);
-    opacity: 0;
-  }
-  18% {
-    opacity: 0.95;
-  }
-  80% {
-    opacity: 0.85;
-  }
-  100% {
-    transform: translateY(54px) scaleY(1.15);
-    opacity: 0;
-  }
 }
 
 /* ---------- 王的跟班 ---------- */
@@ -638,23 +480,41 @@ html[data-theme='light'] .wand-cursor.follow { color: #9a4a1c; }
   50% { transform: translateX(-50%) rotate(7deg); }
 }
 
-/* 金光期间本体也镀一层金色 */
-.creature.glowing .creature-art {
-  animation: follower-body-glow 1.2s ease-in-out infinite;
+/* 金光期间改用静态径向光晕伪元素 + 合成器 opacity/scale 动画，消灭逐帧 drop-shadow 重绘 */
+.creature.glowing::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150%;
+  height: 150%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  background: radial-gradient(
+    circle,
+    rgba(255, 240, 175, 0.52) 0%,
+    rgba(255, 210, 75, 0.34) 42%,
+    rgba(255, 190, 50, 0) 72%
+  );
+  animation: follower-aura-pulse 1.4s ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
-@keyframes follower-body-glow {
+.creature.glowing .creature-art {
+  filter:
+    drop-shadow(0 0 3px rgba(255, 236, 165, 0.85))
+    drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+}
+
+@keyframes follower-aura-pulse {
   0%, 100% {
-    filter:
-      drop-shadow(0 0 3px rgba(255, 240, 170, 0.95))
-      drop-shadow(0 0 10px rgba(255, 208, 70, 0.8))
-      drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+    transform: translate(-50%, -50%) scale(0.92);
+    opacity: 0.72;
   }
   50% {
-    filter:
-      drop-shadow(0 0 6px rgba(255, 250, 210, 1))
-      drop-shadow(0 0 18px rgba(255, 210, 80, 0.95))
-      drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45));
+    transform: translate(-50%, -50%) scale(1.08);
+    opacity: 1;
   }
 }
 

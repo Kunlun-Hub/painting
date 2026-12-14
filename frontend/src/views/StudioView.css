@@ -120,15 +120,17 @@
 .g.center { left: 50%; background: rgba(232, 115, 74, 0.5); }
 .g.center-h { top: 50%; background: rgba(232, 115, 74, 0.5); }
 
-/* 笔触大小提示圈 */
+/* 笔触大小提示圈（transform: translate3d 零回流） */
 .brush-cursor {
   position: absolute;
+  left: 0;
+  top: 0;
   box-sizing: border-box;
-  transform: translate(-50%, -50%);
   border: 1.5px solid rgba(255, 255, 255, 0.9);
   border-radius: 50%;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.35);
   pointer-events: none;
+  will-change: transform;
   z-index: 6;
 }
 .brush-cursor::after {
