@@ -29,6 +29,7 @@ async function handleLogout(): Promise<void> {
 
     <nav class="nav">
       <RouterLink to="/" exact-active-class="on">作品</RouterLink>
+      <RouterLink to="/town" active-class="on">2D 街区</RouterLink>
       <RouterLink to="/studio" active-class="on">创作</RouterLink>
       <RouterLink v-if="authState.user?.status === 'active'" to="/hall" active-class="on">展厅</RouterLink>
       <RouterLink v-if="authState.user" to="/mine" active-class="on">我的</RouterLink>
@@ -58,6 +59,7 @@ async function handleLogout(): Promise<void> {
 
   <nav class="mobile-tabbar">
     <RouterLink to="/" exact-active-class="on"><AppIcon name="grid" :size="17" />作品</RouterLink>
+    <RouterLink to="/town" active-class="on"><AppIcon name="map" :size="17" />2D 街区</RouterLink>
     <RouterLink to="/studio" active-class="on"><AppIcon name="pen" :size="17" />创作</RouterLink>
     <RouterLink v-if="authState.user" to="/mine" active-class="on"><AppIcon name="user" :size="17" />我的</RouterLink>
     <a v-else @click="openAuth('login')"><AppIcon name="user" :size="17" />我的</a>

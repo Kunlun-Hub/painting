@@ -8,6 +8,12 @@ export const router = createRouter({
   routes: [
     { path: '/', name: 'home', component: HomeView },
     {
+      path: '/town',
+      name: 'town',
+      component: () => import('@/views/TownView.vue'),
+      meta: { fullscreen: true },
+    },
+    {
       path: '/studio',
       name: 'studio',
       component: () => import('@/views/StudioView.vue'),
@@ -119,6 +125,11 @@ export const router = createRouter({
           path: 'artworks',
           name: 'admin-artworks',
           component: () => import('@/views/admin/ArtworksView.vue'),
+        },
+        {
+          path: 'town',
+          name: 'admin-town',
+          component: () => import('@/views/admin/TownView.vue'),
         },
         {
           path: 'logs',

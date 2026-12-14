@@ -1,0 +1,638 @@
+.town-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  user-select: none;
+}
+
+.town-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  touch-action: none;
+}
+
+/* ---------- 顶部精简 HUD（无常驻 blur，确保低配 60fps） ---------- */
+.town-topbar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.town-topbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.town-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px var(--shadow);
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.town-pill:hover {
+  border-color: var(--accent);
+}
+
+.town-pill.accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.town-pill.accent:hover {
+  filter: brightness(1.06);
+}
+
+.town-pill.gold {
+  border-color: rgba(251, 191, 36, 0.5);
+  color: var(--gold-hi);
+}
+
+.town-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.town-status-dot.offline {
+  background: var(--danger);
+}
+
+.town-status-dot.connecting {
+  background: var(--warn);
+}
+
+.town-jukebox-bar {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.town-jukebox-note {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* ---------- 广播横幅（点歌播报） ---------- */
+.town-banner {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: var(--panel-solid);
+  border: 1px solid rgba(236, 72, 153, 0.55);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px var(--shadow);
+  pointer-events: none;
+  max-width: 90vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 右上角迷你像素小地图 ---------- */
+.town-minimap-box {
+  position: absolute;
+  top: 58px;
+  right: 12px;
+  z-index: 18;
+  width: 176px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 6px 18px var(--shadow);
+}
+
+.town-minimap-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.town-minimap-svg {
+  width: 100%;
+  height: 110px;
+  border-radius: 7px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+  display: block;
+  cursor: pointer;
+}
+
+.town-tp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.town-tp-btn {
+  padding: 4px 2px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s;
+}
+
+.town-tp-btn:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+/* ---------- 靠近地标/广告牌提示条 ---------- */
+.town-nearby-bar {
+  position: absolute;
+  bottom: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--accent);
+  box-shadow: 0 6px 20px var(--shadow);
+  cursor: pointer;
+  max-width: 92vw;
+}
+
+.town-nearby-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.town-nearby-text {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.town-nearby-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ---------- 底部聊天与快捷表情栏 ---------- */
+.town-bottom-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 14px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 6px 22px var(--shadow);
+  max-width: calc(100vw - 24px);
+}
+
+.town-chat-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.town-chat-input {
+  width: 220px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+}
+
+.town-chat-input:focus {
+  border-color: var(--accent);
+}
+
+.town-emote-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.town-emote-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.town-emote-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ---------- 移动端轻量方向键 ---------- */
+.town-dpad {
+  display: none;
+  position: absolute;
+  bottom: 84px;
+  left: 14px;
+  z-index: 19;
+  width: 118px;
+  height: 118px;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.town-dpad-btn {
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-solid);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.town-dpad-btn:active {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* ---------- 通用街区弹窗 ---------- */
+.town-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: var(--mask);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.town-modal {
+  width: 100%;
+  max-width: 620px;
+  max-height: 86vh;
+  overflow-y: auto;
+  border-radius: 16px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 18px 48px var(--shadow);
+  padding: 20px;
+  user-select: text;
+}
+
+.town-modal.wide {
+  max-width: 780px;
+}
+
+.town-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.town-modal-head h2 {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.town-modal-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.town-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--ink);
+  font-size: 16px;
+  cursor: pointer;
+  flex: none;
+}
+
+.town-close-btn:hover {
+  border-color: var(--accent);
+}
+
+.town-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.town-tab {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.town-tab.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.town-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+
+.town-field label {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.town-input,
+.town-select,
+.town-textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.town-input:focus,
+.town-select:focus,
+.town-textarea:focus {
+  border-color: var(--accent);
+}
+
+.town-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.town-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.town-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--bg-elev-2);
+}
+
+.town-card.highlight {
+  border-color: var(--accent);
+}
+
+.town-bb-preview {
+  width: 100%;
+  min-height: 170px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.town-bb-preview img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.town-bb-preview-overlay {
+  position: relative;
+  z-index: 2;
+  background: rgba(11, 10, 16, 0.72);
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: #fff;
+}
+
+/* 商店与试穿布局 */
+.town-shop-layout {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.town-avatar-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+}
+
+.town-swatch-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.town-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.town-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* 便利贴墙 */
+.town-notes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.town-sticky {
+  padding: 12px;
+  border-radius: 10px;
+  color: #1f2937;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.town-sticky-body {
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.town-sticky-meta {
+  font-size: 11px;
+  opacity: 0.72;
+  display: flex;
+  justify-content: space-between;
+}
+
+/* 打工进度条 */
+.town-work-progress {
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--bg-elev-1);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin: 10px 0;
+}
+
+.town-work-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), #fbbf24);
+  transition: width 0.12s linear;
+}
+
+/* 打卡阶梯 */
+.town-streak-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin: 14px 0;
+}
+
+.town-streak-day {
+  text-align: center;
+  padding: 8px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev-2);
+  font-size: 11px;
+}
+
+.town-streak-day.done {
+  border-color: var(--ok);
+  background: rgba(87, 192, 139, 0.14);
+}
+
+.town-streak-day.next {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+@media (max-width: 820px) {
+  .town-minimap-box {
+    display: none;
+  }
+  .town-dpad {
+    display: grid;
+  }
+  .town-chat-input {
+    width: 145px;
+  }
+  .town-emote-row {
+    display: none;
+  }
+  .town-shop-layout {
+    grid-template-columns: 1fr;
+  }
+  .town-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .town-streak-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}

@@ -308,6 +308,162 @@ export interface AuditLogItem {
   created_at: number;
 }
 
+export interface TownBillboardOrder {
+  id: number;
+  slot_id: string;
+  slot_name?: string;
+  user_id: number | null;
+  owner_nickname: string | null;
+  source: 'admin_direct' | 'user_apply';
+  content_type: 'custom' | 'artwork';
+  artwork_id: number | null;
+  title: string;
+  subtitle: string;
+  badge: string;
+  bg_color: string;
+  accent_color: string;
+  image_url: string | null;
+  link_url: string | null;
+  cost_coins: number;
+  status: 'pending' | 'active' | 'rejected' | 'expired' | 'removed';
+  review_note: string | null;
+  starts_at: number | null;
+  ends_at: number | null;
+  impressions: number;
+  clicks: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TownBillboardSlot {
+  id: string;
+  name: string;
+  zone: 'plaza' | 'avenue' | 'gallery' | 'arcade' | 'park';
+  tier: 'mega' | 'large' | 'standard' | 'poster';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  price_coins: number;
+  duration_days: number;
+  sort_order: number;
+  order: TownBillboardOrder | null;
+}
+
+export interface TownJobDef {
+  key: 'gallery_guide' | 'flyer_runner' | 'neon_fixer' | 'pixel_barista';
+  name: string;
+  description: string;
+  actionLabel: string;
+  rewardCoins: number;
+  cooldownSec: number;
+  x: number;
+  y: number;
+  color: string;
+}
+
+export interface TownCosmeticDef {
+  key: string;
+  category: 'hat' | 'title' | 'aura' | 'outfit';
+  name: string;
+  description: string;
+  price: number;
+  previewColor: string;
+  badgeText?: string;
+}
+
+export interface TownTrackDef {
+  id: string;
+  title: string;
+  mood: string;
+  bpm: number;
+  costCoins: number;
+  durationSec: number;
+}
+
+export interface TownNotice {
+  id: number;
+  user_id: number;
+  nickname: string;
+  content: string;
+  color: string;
+  pinned: number;
+  created_at: number;
+}
+
+export interface TownJukeboxEntry {
+  id: number;
+  user_id: number;
+  nickname: string;
+  track_id: string;
+  track_title: string;
+  message: string;
+  cost_coins: number;
+  starts_at: number;
+  ends_at: number;
+  created_at: number;
+}
+
+export interface TownBootstrapResponse {
+  ok: true;
+  serverTime: number;
+  world: { width: number; height: number; spawnX: number; spawnY: number };
+  onlineCount: number;
+  slots: TownBillboardSlot[];
+  jukebox: {
+    current: TownJukeboxEntry | null;
+    queue: TownJukeboxEntry[];
+  };
+  notices: TownNotice[];
+  jobs: TownJobDef[];
+  cosmetics: TownCosmeticDef[];
+  tracks: TownTrackDef[];
+  avatarColors: string[];
+  dailyWorkLimit: number;
+}
+
+export interface TownWallet {
+  coins: number;
+  total_earned: number;
+  checkin_streak: number;
+  last_checkin_day: string | null;
+  equipped_hat: string | null;
+  equipped_title: string | null;
+  equipped_aura: string | null;
+  equipped_outfit: string | null;
+  avatar_color: string;
+}
+
+export interface TownMeResponse {
+  ok: true;
+  wallet: TownWallet;
+  checkedInToday: boolean;
+  nextCheckinReward: number;
+  workTodayCount: number;
+  workRemaining: number;
+  dailyWorkLimit: number;
+  jobCooldowns: Record<string, number>;
+  ownedCosmetics: string[];
+  myOrders: TownBillboardOrder[];
+  myPublishedArtworks: Array<{ id: number; title: string; updated_at: number }>;
+}
+
+export interface AdminTownOverviewResponse {
+  ok: true;
+  stats: {
+    totalSlots: number;
+    activeSlots: number;
+    pendingOrders: number;
+    totalImpressions: number;
+    totalClicks: number;
+    ctr: number;
+  };
+  slots: TownBillboardSlot[];
+  pendingOrders: TownBillboardOrder[];
+  recentOrders: TownBillboardOrder[];
+  notices: TownNotice[];
+}
+
 function adminUserAction(id: number, action: 'approve' | 'reject' | 'ban' | 'unban', note?: string) {
   return request<{ ok: true; status: string }>(`/api/admin/users/${id}/${action}`, {
     method: 'POST',
@@ -621,6 +777,107 @@ export const api = {
       `/api/hall/game/rooms/${encodeURIComponent(id)}`,
     ),
 
+  town: {
+    bootstrap: () => request<TownBootstrapResponse>('/api/town/bootstrap'),
+
+    me: () => request<TownMeResponse>('/api/town/me'),
+
+    checkin: () =>
+      request<{
+        ok: true;
+        reward: number;
+        streak: number;
+        coins: number;
+        total_earned: number;
+        day: string;
+      }>('/api/town/checkin', { method: 'POST', body: '{}' }),
+
+    work: (jobKey: string) =>
+      request<{
+        ok: true;
+        jobKey: string;
+        jobName: string;
+        reward: number;
+        coins: number;
+        total_earned: number;
+        workRemaining: number;
+        cooldownSec: number;
+      }>('/api/town/work', { method: 'POST', body: JSON.stringify({ job_key: jobKey }) }),
+
+    buyCosmetic: (itemKey: string) =>
+      request<{ ok: true; itemKey: string; coins: number }>('/api/town/shop/buy', {
+        method: 'POST',
+        body: JSON.stringify({ item_key: itemKey }),
+      }),
+
+    equipAvatar: (input: {
+      hat?: string | null;
+      title?: string | null;
+      aura?: string | null;
+      outfit?: string | null;
+      avatar_color?: string;
+    }) =>
+      request<{
+        ok: true;
+        equipped: {
+          avatarColor: string;
+          hat: string | null;
+          title: string | null;
+          aura: string | null;
+          outfit: string | null;
+        };
+      }>('/api/town/avatar/equip', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+
+    applyBillboard: (
+      slotId: string,
+      input: {
+        content_type: 'custom' | 'artwork';
+        artwork_id?: number;
+        title: string;
+        subtitle?: string;
+        badge?: string;
+        bg_color?: string;
+        accent_color?: string;
+        link_url?: string;
+        image_base64?: string;
+      },
+    ) =>
+      request<{ ok: true; order: TownBillboardOrder; coins: number }>(
+        `/api/town/billboards/${encodeURIComponent(slotId)}/apply`,
+        {
+          method: 'POST',
+          body: JSON.stringify(input),
+        },
+      ),
+
+    addNotice: (content: string, color: string) =>
+      request<{ ok: true; notice: TownNotice }>('/api/town/notices', {
+        method: 'POST',
+        body: JSON.stringify({ content, color }),
+      }),
+
+    requestJukebox: (trackId: string, message: string) =>
+      request<{ ok: true; entry: TownJukeboxEntry; coins: number }>('/api/town/jukebox/request', {
+        method: 'POST',
+        body: JSON.stringify({ track_id: trackId, message }),
+      }),
+
+    reportImpression: (slotId: string) =>
+      request<{ ok: true; counted: boolean }>(
+        `/api/town/billboards/${encodeURIComponent(slotId)}/impression`,
+        { method: 'POST', body: '{}' },
+      ),
+
+    reportClick: (slotId: string) =>
+      request<{ ok: true; counted: boolean }>(
+        `/api/town/billboards/${encodeURIComponent(slotId)}/click`,
+        { method: 'POST', body: '{}' },
+      ),
+  },
+
   admin: {
     users: (input: { status?: string; q?: string; page?: number; size?: number } = {}) => {
       const params = new URLSearchParams();
@@ -689,6 +946,56 @@ export const api = {
         total: number;
         items: AuditLogItem[];
       }>(`/api/admin/logs?${params.toString()}`);
+    },
+
+    town: {
+      overview: () => request<AdminTownOverviewResponse>('/api/admin/town/overview'),
+
+      directBillboard: (
+        slotId: string,
+        input: {
+          content_type: 'custom' | 'artwork';
+          artwork_id?: number;
+          title: string;
+          subtitle?: string;
+          badge?: string;
+          bg_color?: string;
+          accent_color?: string;
+          link_url?: string;
+          image_base64?: string;
+          duration_days?: number;
+        },
+      ) =>
+        request<{ ok: true; order: TownBillboardOrder }>(
+          `/api/admin/town/billboards/${encodeURIComponent(slotId)}/direct`,
+          { method: 'POST', body: JSON.stringify(input) },
+        ),
+
+      clearBillboard: (slotId: string) =>
+        request<{ ok: true; cleared: number }>(
+          `/api/admin/town/billboards/${encodeURIComponent(slotId)}/clear`,
+          { method: 'POST', body: '{}' },
+        ),
+
+      approveOrder: (id: number, note?: string) =>
+        request<{ ok: true; order: TownBillboardOrder }>(`/api/admin/town/orders/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify(note ? { note } : {}),
+        }),
+
+      rejectOrder: (id: number, note?: string) =>
+        request<{ ok: true; order: TownBillboardOrder; refunded: number }>(
+          `/api/admin/town/orders/${id}/reject`,
+          {
+            method: 'POST',
+            body: JSON.stringify(note ? { note } : {}),
+          },
+        ),
+
+      deleteNotice: (id: number) =>
+        request<{ ok: true; id: number }>(`/api/admin/town/notices/${id}`, {
+          method: 'DELETE',
+        }),
     },
   },
 };

@@ -1,0 +1,414 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type { FastifyInstance } from 'fastify';
+import sharp from 'sharp';
+
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'and888-town-routes-test-'));
+process.env.DB_PATH = path.join(tempDir, 'test.db');
+process.env.UPLOADS_DIR = path.join(tempDir, 'uploads');
+process.env.NODE_ENV = 'test';
+
+let app: FastifyInstance;
+let getDb: typeof import('../db.js').getDb;
+let closeDb: typeof import('../db.js').closeDb;
+let createSession: typeof import('../lib/session.js').createSession;
+let beijingDayKey: typeof import('../lib/townCatalog.js').beijingDayKey;
+
+const CSRF_TOKEN = 'test-csrf-token-123456';
+
+function applyMigrations(): void {
+  const db = getDb();
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const migrationsDir = path.resolve(here, '../../migrations');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((name) => name.endsWith('.sql'))
+    .sort((a, b) => a.localeCompare(b, 'en'));
+  for (const name of files) {
+    db.exec(fs.readFileSync(path.join(migrationsDir, name), 'utf8'));
+  }
+}
+
+function createUserWithSession(
+  nickname: string,
+  email: string,
+  role: 'user' | 'admin' = 'user',
+): { id: number; cookie: string } {
+  const db = getDb();
+  const ts = Date.now();
+  const res = db
+    .prepare(
+      `INSERT INTO users (email, password_hash, nickname, role, status, created_at, updated_at)
+       VALUES (?, 'hash', ?, ?, 'active', ?, ?)`,
+    )
+    .run(email, nickname, role, ts, ts);
+  const id = Number(res.lastInsertRowid);
+  const { token } = createSession(id, {});
+  return { id, cookie: `sid=${token}; csrf=${CSRF_TOKEN}` };
+}
+
+async function makeSamplePngBase64(): Promise<string> {
+  const buf = await sharp({
+    create: { width: 32, height: 24, channels: 4, background: { r: 232, g: 115, b: 74, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  return `data:image/png;base64,${buf.toString('base64')}`;
+}
+
+before(async () => {
+  ({ getDb, closeDb } = await import('../db.js'));
+  ({ createSession } = await import('../lib/session.js'));
+  ({ beijingDayKey } = await import('../lib/townCatalog.js'));
+  applyMigrations();
+  const { buildServer } = await import('../server.js');
+  app = await buildServer();
+});
+
+after(async () => {
+  await app.close();
+  closeDb();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe('2D 像素艺术街区全栈路由', () => {
+  it('游客免登录可访问 bootstrap 并自动初始化 18 块广告位', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/town/bootstrap' });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as {
+      ok: boolean;
+      slots: Array<{ id: string }>;
+      jobs: Array<{ key: string }>;
+      cosmetics: Array<{ key: string }>;
+      tracks: Array<{ id: string }>;
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.slots.length, 18);
+    assert.equal(body.jobs.length, 4);
+    assert.ok(body.cosmetics.length >= 16);
+    assert.equal(body.tracks.length, 6);
+  });
+
+  it('管理员直投带图广告后，游客可免登录读取图片并统计防刷曝光/点击', async () => {
+    const admin = createUserWithSession('TownAdmin', 'town-admin@example.com', 'admin');
+    const imgBase64 = await makeSamplePngBase64();
+
+    const directRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/town/billboards/plaza-mega-west/direct',
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {
+        content_type: 'custom',
+        title: '春季像素艺术节',
+        subtitle: '全街区免费开放',
+        badge: '官方活动',
+        link_url: 'https://and888.cn/hall',
+        duration_days: 7,
+        image_base64: imgBase64,
+      },
+    });
+    assert.equal(directRes.statusCode, 200);
+    const directBody = directRes.json() as {
+      ok: boolean;
+      order: { id: number; status: string; image_url: string };
+    };
+    assert.equal(directBody.order.status, 'active');
+    assert.match(directBody.order.image_url, /^\/api\/town\/billboards\/orders\/\d+\/image\?v=/);
+
+    // 游客无 cookie 读取生效广告图片
+    const imgRes = await app.inject({ method: 'GET', url: directBody.order.image_url });
+    assert.equal(imgRes.statusCode, 200);
+    assert.equal(imgRes.headers['content-type'], 'image/webp');
+    assert.equal(imgRes.headers['cache-control'], 'public, max-age=300');
+
+    // 曝光上报：首次计入，短时间重复同 IP+点位被限流不再重复计入
+    const imp1 = await app.inject({
+      method: 'POST',
+      url: '/api/town/billboards/plaza-mega-west/impression',
+      remoteAddress: '10.0.0.88',
+    });
+    assert.equal(imp1.statusCode, 200);
+    assert.equal((imp1.json() as { counted: boolean }).counted, true);
+
+    const imp2 = await app.inject({
+      method: 'POST',
+      url: '/api/town/billboards/plaza-mega-west/impression',
+      remoteAddress: '10.0.0.88',
+    });
+    assert.equal(imp2.statusCode, 200);
+    assert.equal((imp2.json() as { counted: boolean }).counted, false);
+
+    // 点击上报
+    const clk = await app.inject({
+      method: 'POST',
+      url: '/api/town/billboards/plaza-mega-west/click',
+      remoteAddress: '10.0.0.88',
+    });
+    assert.equal(clk.statusCode, 200);
+    assert.equal((clk.json() as { counted: boolean }).counted, true);
+
+    const boot = await app.inject({ method: 'GET', url: '/api/town/bootstrap' });
+    const slot = (boot.json() as { slots: Array<{ id: string; order: { impressions: number; clicks: number } | null }> }).slots.find(
+      (s) => s.id === 'plaza-mega-west',
+    );
+    assert.equal(slot?.order?.impressions, 1);
+    assert.equal(slot?.order?.clicks, 1);
+  });
+
+  it('登录用户打卡防双领、打工冷却与每日上限、商店购买与穿戴', async () => {
+    const user = createUserWithSession('CitizenA', 'citizen-a@example.com');
+
+    // 初始钱包送 100 币
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/town/me',
+      headers: { cookie: user.cookie },
+    });
+    assert.equal(meRes.statusCode, 200);
+    assert.equal((meRes.json() as { wallet: { coins: number } }).wallet.coins, 100);
+
+    // 每日连签打卡：第 1 天 60 币，同日二次打卡拒绝
+    const ck1 = await app.inject({
+      method: 'POST',
+      url: '/api/town/checkin',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(ck1.statusCode, 200);
+    assert.equal((ck1.json() as { reward: number; coins: number }).reward, 60);
+    assert.equal((ck1.json() as { coins: number }).coins, 160);
+
+    const ck2 = await app.inject({
+      method: 'POST',
+      url: '/api/town/checkin',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(ck2.statusCode, 409);
+
+    // 打工赚币 & 冷却校验
+    const w1 = await app.inject({
+      method: 'POST',
+      url: '/api/town/work',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { job_key: 'gallery_guide' },
+    });
+    assert.equal(w1.statusCode, 200);
+    assert.equal((w1.json() as { reward: number; coins: number }).reward, 35);
+    assert.equal((w1.json() as { coins: number }).coins, 195);
+
+    const w2 = await app.inject({
+      method: 'POST',
+      url: '/api/town/work',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { job_key: 'gallery_guide' },
+    });
+    assert.equal(w2.statusCode, 429);
+
+    // 写入剩余 11 条今日打工记录测试每日 12 次总上限
+    const db = getDb();
+    const today = beijingDayKey();
+    const pastTs = Date.now() - 600_000;
+    const ins = db.prepare(
+      `INSERT INTO town_work_logs (user_id, job_key, day_key, reward_coins, created_at)
+       VALUES (?, 'flyer_runner', ?, 25, ?)`,
+    );
+    for (let i = 0; i < 11; i += 1) ins.run(user.id, today, pastTs);
+
+    const wLimit = await app.inject({
+      method: 'POST',
+      url: '/api/town/work',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { job_key: 'pixel_barista' },
+    });
+    assert.equal(wLimit.statusCode, 409);
+
+    // 买装扮 & 穿戴（未买不能穿戴）
+    const unowned = await app.inject({
+      method: 'POST',
+      url: '/api/town/avatar/equip',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { hat: 'hat_beret' },
+    });
+    assert.equal(unowned.statusCode, 403);
+
+    const buy = await app.inject({
+      method: 'POST',
+      url: '/api/town/shop/buy',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { item_key: 'hat_sprout' },
+    });
+    assert.equal(buy.statusCode, 200);
+    assert.equal((buy.json() as { coins: number }).coins, 135);
+
+    const equip = await app.inject({
+      method: 'POST',
+      url: '/api/town/avatar/equip',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { hat: 'hat_sprout', avatar_color: '#4ea8de' },
+    });
+    assert.equal(equip.statusCode, 200);
+    assert.equal((equip.json() as { equipped: { hat: string } }).equipped.hat, 'hat_sprout');
+  });
+
+  it('广告位申请拦截非法外链、管理员驳回自动全额退币、管理员通过上架生效', async () => {
+    const user = createUserWithSession('Advertiser', 'adv@example.com');
+    const admin = createUserWithSession('Reviewer', 'rev@example.com', 'admin');
+
+    // 给用户加够虚拟币（park-1 需要 120 币）
+    const db = getDb();
+    const ts = Date.now();
+    db.prepare(
+      `INSERT INTO town_wallets (user_id, coins, total_earned, updated_at)
+       VALUES (?, 500, 500, ?)`,
+    ).run(user.id, ts);
+
+    // 1. 拦截 javascript: 非法外链
+    const badLink = await app.inject({
+      method: 'POST',
+      url: '/api/town/billboards/park-1/apply',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {
+        content_type: 'custom',
+        title: '非法链接测试',
+        link_url: 'javascript:alert(1)',
+      },
+    });
+    assert.equal(badLink.statusCode, 400);
+
+    // 2. 合法提交扣币并进入待审核
+    const apply1 = await app.inject({
+      method: 'POST',
+      url: '/api/town/billboards/park-1/apply',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {
+        content_type: 'custom',
+        title: '第一条待驳回广告',
+        link_url: '/hall',
+      },
+    });
+    assert.equal(apply1.statusCode, 200);
+    const body1 = apply1.json() as { order: { id: number; status: string }; coins: number };
+    assert.equal(body1.order.status, 'pending');
+    assert.equal(body1.coins, 380); // 500 - 120
+
+    // 3. 管理员驳回自动全额退币
+    const rej = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/orders/${body1.order.id}/reject`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { note: '文案需要微调' },
+    });
+    assert.equal(rej.statusCode, 200);
+    assert.equal((rej.json() as { refunded: number }).refunded, 120);
+
+    const walletAfterReject = db
+      .prepare('SELECT coins FROM town_wallets WHERE user_id = ?')
+      .get(user.id) as { coins: number };
+    assert.equal(walletAfterReject.coins, 500);
+
+    // 4. 绑定本人已发布作品再次申请并由管理员审核通过
+    const uploadsArtDir = path.join(process.env.UPLOADS_DIR!, 'artworks');
+    fs.mkdirSync(uploadsArtDir, { recursive: true });
+    const artFile = path.join(uploadsArtDir, 'sample.webp');
+    await sharp({
+      create: { width: 20, height: 20, channels: 4, background: { r: 60, g: 160, b: 220, alpha: 1 } },
+    })
+      .webp()
+      .toFile(artFile);
+
+    const artRes = db
+      .prepare(
+        `INSERT INTO artworks (user_id, title, image_path, thumb_path, status, created_at, updated_at)
+         VALUES (?, '公园小猫', 'artworks/sample.webp', 'artworks/sample.webp', 'published', ?, ?)`,
+      )
+      .run(user.id, ts, ts);
+    const artworkId = Number(artRes.lastInsertRowid);
+
+    const apply2 = await app.inject({
+      method: 'POST',
+      url: '/api/town/billboards/park-1/apply',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {
+        content_type: 'artwork',
+        artwork_id: artworkId,
+        title: '来看我的公园小猫',
+      },
+    });
+    assert.equal(apply2.statusCode, 200);
+    const order2Id = (apply2.json() as { order: { id: number } }).order.id;
+
+    // 审核前游客不能访问待审订单图片
+    const pendingImg = await app.inject({
+      method: 'GET',
+      url: `/api/town/billboards/orders/${order2Id}/image`,
+    });
+    assert.equal(pendingImg.statusCode, 404);
+
+    // 管理员审核通过
+    const appRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/orders/${order2Id}/approve`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: {},
+    });
+    assert.equal(appRes.statusCode, 200);
+    assert.equal((appRes.json() as { order: { status: string } }).order.status, 'active');
+
+    // 上架后游客可免登录读取绑定作品图片
+    const activeImg = await app.inject({
+      method: 'GET',
+      url: `/api/town/billboards/orders/${order2Id}/image`,
+    });
+    assert.equal(activeImg.statusCode, 200);
+    assert.equal(activeImg.headers['content-type'], 'image/webp');
+  });
+
+  it('点歌台扣币排队、便利贴发布与管理员清理、后台概览统计', async () => {
+    const user = createUserWithSession('DjUser', 'dj@example.com');
+    const admin = createUserWithSession('OverviewAdmin', 'ov-admin@example.com', 'admin');
+
+    const jb = await app.inject({
+      method: 'POST',
+      url: '/api/town/jukebox/request',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { track_id: 'neon-rain', message: '夜色真美' },
+    });
+    assert.equal(jb.statusCode, 200);
+    assert.equal((jb.json() as { coins: number }).coins, 80); // 100 - 20
+
+    const noteRes = await app.inject({
+      method: 'POST',
+      url: '/api/town/notices',
+      headers: { cookie: user.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { content: '欢迎来广场看画！', color: '#dbeafe' },
+    });
+    assert.equal(noteRes.statusCode, 200);
+    const noticeId = (noteRes.json() as { notice: { id: number } }).notice.id;
+
+    const overview = await app.inject({
+      method: 'GET',
+      url: '/api/admin/town/overview',
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(overview.statusCode, 200);
+    const ovBody = overview.json() as {
+      stats: { totalSlots: number; activeSlots: number };
+      notices: Array<{ id: number }>;
+    };
+    assert.equal(ovBody.stats.totalSlots, 18);
+    assert.ok(ovBody.stats.activeSlots >= 2);
+    assert.ok(ovBody.notices.some((n) => n.id === noticeId));
+
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/town/notices/${noticeId}`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+    });
+    assert.equal(del.statusCode, 200);
+  });
+});
