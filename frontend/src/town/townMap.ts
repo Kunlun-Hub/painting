@@ -65,7 +65,7 @@ export interface BuildingDef extends Rect {
 
 export interface InteractiveSpot {
   id: string;
-  kind: 'portal' | 'checkin' | 'jukebox' | 'notices' | 'shop' | 'job';
+  kind: 'portal' | 'checkin' | 'jukebox' | 'notices' | 'shop' | 'job' | 'fishing' | 'market';
   label: string;
   hint: string;
   x: number;
@@ -173,6 +173,9 @@ export const FOUNTAIN: Rect = { x: 1236, y: 856, w: 128, h: 108 };
 /** 公园生态水池 */
 export const PARK_POND: Rect = { x: 370, y: 1515, w: 300, h: 145 };
 
+/** 动物园池塘北岸木质钓台 */
+export const POND_FISHING_PIER: Rect = { x: 492, y: 1492, w: 56, h: 46 };
+
 /** 所有静态实体碰撞盒（建筑 + 喷泉 + 池塘） */
 export const SOLID_RECTS: readonly Rect[] = [
   ...BUILDINGS.map((b) => ({ x: b.x + 6, y: b.y + 18, w: b.w - 12, h: b.h - 22 })),
@@ -269,6 +272,26 @@ export const INTERACTIVE_SPOTS: readonly InteractiveSpot[] = [
     radius: 44,
     color: '#38bdf8',
   },
+  {
+    id: 'kiosk-market',
+    kind: 'market',
+    label: '跳蚤集市',
+    hint: '逛玩家寄售摊位，买卖稀有鱼获、服饰与古董',
+    x: 1485,
+    y: 1215,
+    radius: 48,
+    color: '#f97316',
+  },
+  {
+    id: 'pond_fishing',
+    kind: 'fishing',
+    label: '湖畔钓台',
+    hint: '在动物园池塘抛竿钓鱼（鱼类 / 服饰 / 古董 / 奇物）',
+    x: 520,
+    y: 1500,
+    radius: 56,
+    color: '#38bdf8',
+  },
 
   // 4 个打工点
   {
@@ -320,11 +343,13 @@ export const INTERACTIVE_SPOTS: readonly InteractiveSpot[] = [
 /** 迷你地图快速传送地标 */
 export const TELEPORT_LANDMARKS: readonly TeleportLandmark[] = [
   { id: 'plaza', name: '中心广场', x: 1300, y: 1020, color: '#fbbf24' },
+  { id: 'market', name: '跳蚤集市', x: 1485, y: 1248, color: '#f97316' },
+  { id: 'fishing', name: '湖畔钓台', x: 520, y: 1492, color: '#38bdf8' },
   { id: 'museum', name: '美术馆', x: 690, y: 440, color: '#e8734a' },
   { id: 'studio', name: '霓虹画室', x: 1990, y: 440, color: '#38bdf8' },
   { id: 'shop', name: '潮品店', x: 1300, y: 440, color: '#f59e0b' },
   { id: 'arcade', name: '游戏街区', x: 1955, y: 1545, color: '#c084fc' },
-  { id: 'park', name: '动物园公园', x: 520, y: 1470, color: '#34d399' },
+  { id: 'park', name: '动物园公园', x: 520, y: 1455, color: '#34d399' },
 ];
 
 /** 树木画法：橡树 / 金黄枫树 / 樱花树 / 常青松树，主画布与迷你地图共用坐标 */
@@ -496,6 +521,16 @@ export function hitTestInteractive(
       return { type: 'spot', spot };
     }
   }
+  // 点击动物园池塘任意水域也可打开钓鱼弹窗
+  if (
+    worldX >= PARK_POND.x - 10 &&
+    worldX <= PARK_POND.x + PARK_POND.w + 10 &&
+    worldY >= PARK_POND.y - 16 &&
+    worldY <= PARK_POND.y + PARK_POND.h + 10
+  ) {
+    const pondSpot = INTERACTIVE_SPOTS.find((s) => s.id === 'pond_fishing');
+    if (pondSpot) return { type: 'spot', spot: pondSpot };
+  }
   return null;
 }
 
@@ -513,6 +548,18 @@ export function findNearbyInteractive(
     if (dist <= spot.radius + 36 && dist < bestDist) {
       bestDist = dist;
       best = { type: 'spot', spot };
+    }
+  }
+
+  // 走近动物园池塘四周岸边即可按 E 钓鱼
+  const pondDx = Math.max(PARK_POND.x - px, 0, px - (PARK_POND.x + PARK_POND.w));
+  const pondDy = Math.max(PARK_POND.y - py, 0, py - (PARK_POND.y + PARK_POND.h));
+  const pondEdgeDist = Math.hypot(pondDx, pondDy);
+  if (pondEdgeDist <= 42 && pondEdgeDist < bestDist) {
+    const pondSpot = INTERACTIVE_SPOTS.find((s) => s.id === 'pond_fishing');
+    if (pondSpot) {
+      bestDist = pondEdgeDist;
+      best = { type: 'spot', spot: pondSpot };
     }
   }
 

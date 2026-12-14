@@ -8,6 +8,7 @@ import {
   type AdminTownWalletItem,
   type TownBillboardOrder,
   type TownBillboardSlot,
+  type TownWeatherKind,
 } from '@/api/client';
 import { toast } from '@/ui/toast';
 
@@ -39,6 +40,11 @@ const ledgerWallet = ref<AdminTownWalletItem | null>(null);
 const ledgerItems = ref<AdminTownLedgerItem[]>([]);
 const ledgerLoading = ref(false);
 const ledgerError = ref('');
+
+// 全街区天气手动控制
+const weatherKindInput = ref<TownWeatherKind>('rain');
+const weatherDurationInput = ref(10);
+const weatherBusy = ref(false);
 
 // 驳回申请弹窗
 const rejectingOrder = ref<TownBillboardOrder | null>(null);
@@ -93,6 +99,9 @@ const LEDGER_REASON_LABELS: Record<string, string> = {
   billboard_apply: '认领广告位',
   billboard_refund: '广告驳回退币',
   jukebox: '点歌台点播',
+  recycle_item: '背包物品回收',
+  market_buy: '跳蚤集市购买',
+  market_sell: '跳蚤集市售出',
   admin_adjust: '管理员调账',
 };
 
@@ -142,6 +151,9 @@ async function load(): Promise<void> {
   error.value = '';
   try {
     data.value = await api.admin.town.overview();
+    if (data.value?.weather) {
+      weatherKindInput.value = data.value.weather.kind;
+    }
   } catch (err) {
     error.value = err instanceof HttpError ? err.message : '加载街区管理数据失败';
   } finally {
@@ -421,6 +433,34 @@ async function deleteNotice(id: number): Promise<void> {
   }
 }
 
+async function applyTownWeather(): Promise<void> {
+  if (weatherBusy.value) return;
+  const mins = Math.min(60, Math.max(1, Math.round(Number(weatherDurationInput.value) || 10)));
+  weatherDurationInput.value = mins;
+  weatherBusy.value = true;
+  try {
+    const res = await api.admin.town.setWeather({
+      kind: weatherKindInput.value,
+      duration_minutes: mins,
+    });
+    if (data.value) {
+      data.value.weather = res.weather;
+    }
+    toast(`已切换全街区天气为「${res.weather.icon} ${res.weather.label}」（持续 ${mins} 分钟）并实时广播`);
+  } catch (err) {
+    toast(err instanceof HttpError ? err.message : '切换街区天气失败');
+  } finally {
+    weatherBusy.value = false;
+  }
+}
+
+function formatWeatherRemain(endsAt: number): string {
+  const sec = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m} 分 ${s} 秒`;
+}
+
 function fmt(ts: number | null): string {
   if (!ts) return '—';
   return new Date(ts).toLocaleString('zh-CN', { hour12: false });
@@ -472,6 +512,40 @@ onMounted(load);
         <div class="label">平均点击率 CTR</div>
         <div class="value">{{ data.stats.ctr }}%</div>
       </div>
+    </div>
+
+    <div v-if="data?.weather" class="town-weather-admin-bar">
+      <div class="town-weather-admin-now">
+        <span class="town-weather-admin-badge">
+          {{ data.weather.icon }} 当前街区天气：<strong>{{ data.weather.label }}</strong>
+        </span>
+        <span class="muted-line">
+          剩余 {{ formatWeatherRemain(data.weather.endsAt) }} · {{ data.weather.fishingBonusText }}
+        </span>
+      </div>
+      <form class="town-weather-admin-form" @submit.prevent="applyTownWeather">
+        <select v-model="weatherKindInput" class="admin-input town-weather-select">
+          <option
+            v-for="w in data.weatherCatalog"
+            :key="w.kind"
+            :value="w.kind"
+          >
+            {{ w.icon }} {{ w.label }}
+          </option>
+        </select>
+        <input
+          v-model.number="weatherDurationInput"
+          type="number"
+          min="1"
+          max="60"
+          class="admin-input town-weather-min"
+          title="持续分钟数（1–60）"
+        />
+        <span class="muted-line" style="white-space: nowrap">分钟</span>
+        <button type="submit" class="btn btn-sm btn-primary" :disabled="weatherBusy">
+          {{ weatherBusy ? '切换中…' : '切换街区天气' }}
+        </button>
+      </form>
     </div>
 
     <div class="toolbar">
@@ -634,7 +708,41 @@ onMounted(load);
 
     <!-- Tab 4: 钱包管理 -->
     <template v-if="activeTab === 'wallets'">
-      <div class="toolbar">
+      <div v-if="data?.weather" class="town-weather-admin-bar">
+      <div class="town-weather-admin-now">
+        <span class="town-weather-admin-badge">
+          {{ data.weather.icon }} 当前街区天气：<strong>{{ data.weather.label }}</strong>
+        </span>
+        <span class="muted-line">
+          剩余 {{ formatWeatherRemain(data.weather.endsAt) }} · {{ data.weather.fishingBonusText }}
+        </span>
+      </div>
+      <form class="town-weather-admin-form" @submit.prevent="applyTownWeather">
+        <select v-model="weatherKindInput" class="admin-input town-weather-select">
+          <option
+            v-for="w in data.weatherCatalog"
+            :key="w.kind"
+            :value="w.kind"
+          >
+            {{ w.icon }} {{ w.label }}
+          </option>
+        </select>
+        <input
+          v-model.number="weatherDurationInput"
+          type="number"
+          min="1"
+          max="60"
+          class="admin-input town-weather-min"
+          title="持续分钟数（1–60）"
+        />
+        <span class="muted-line" style="white-space: nowrap">分钟</span>
+        <button type="submit" class="btn btn-sm btn-primary" :disabled="weatherBusy">
+          {{ weatherBusy ? '切换中…' : '切换街区天气' }}
+        </button>
+      </form>
+    </div>
+
+    <div class="toolbar">
         <input
           v-model="walletsKeyword"
           type="search"
@@ -1320,6 +1428,48 @@ onMounted(load);
   justify-content: flex-end;
   gap: 8px;
   margin-top: 12px;
+}
+
+.town-weather-admin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.town-weather-admin-now {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.town-weather-admin-badge {
+  font-size: 13.5px;
+}
+
+.town-weather-admin-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.town-weather-select {
+  width: auto;
+  min-width: 138px;
+  padding: 6px 10px;
+}
+
+.town-weather-min {
+  width: 72px;
+  padding: 6px 8px;
 }
 
 @media (max-width: 760px) {
