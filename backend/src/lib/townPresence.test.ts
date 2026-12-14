@@ -233,4 +233,36 @@ describe('TownPresence 2D 街区实时同场服务', () => {
     const ab = new TextEncoder().encode('{"type":"emote","key":"star"}').buffer;
     assert.deepEqual(decodeWsMessage(ab), { type: 'emote', key: 'star' });
   });
+
+  it('管理员调账通过 notifyWalletUpdated 仅向目标在线居民单播 wallet_updated', () => {
+    const presence = new TownPresence(noopLogger);
+    const target = createActiveUserSession('TargetUser', 'wallet-target@example.com');
+    const bystander = createActiveUserSession('BystanderUser', 'wallet-bystander@example.com');
+    const wsTarget = new MockSocket();
+    const wsBystander = new MockSocket();
+    const wsGuest = new MockSocket();
+
+    presence.handle(wsTarget as unknown as WebSocket, makeRequest(target.token, '10.3.3.1'));
+    presence.handle(wsBystander as unknown as WebSocket, makeRequest(bystander.token, '10.3.3.2'));
+    presence.handle(wsGuest as unknown as WebSocket, makeRequest(undefined, '10.3.3.3'));
+    wsTarget.sent.length = 0;
+    wsBystander.sent.length = 0;
+    wsGuest.sent.length = 0;
+
+    presence.notifyWalletUpdated(target.id, 600, 500, '活动奖励');
+
+    assert.equal(wsTarget.messages().length, 1);
+    assert.deepEqual(wsTarget.messages()[0], {
+      type: 'wallet_updated',
+      coins: 600,
+      delta: 500,
+      note: '活动奖励',
+    });
+    assert.equal(wsBystander.messages().length, 0);
+    assert.equal(wsGuest.messages().length, 0);
+
+    // 离线用户调用不报错
+    presence.notifyWalletUpdated(999999, 100, 50, '');
+    presence.close();
+  });
 });

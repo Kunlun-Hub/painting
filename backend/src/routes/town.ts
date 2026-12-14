@@ -114,6 +114,48 @@ interface JukeboxRow {
   created_at: number;
 }
 
+interface AdminWalletJoinRow {
+  user_id: number;
+  nickname: string;
+  email: string;
+  role: 'user' | 'admin';
+  status: 'pending' | 'active' | 'rejected' | 'banned';
+  wallet_user_id: number | null;
+  coins: number | null;
+  total_earned: number | null;
+  checkin_streak: number | null;
+  updated_at: number | null;
+}
+
+interface TownLedgerRow {
+  id: number;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  ref_id: string | null;
+  created_at: number;
+}
+
+const ADMIN_WALLET_DELTA_LIMIT = 1_000_000;
+const ADMIN_WALLET_PAGE_MAX = 50;
+const ADMIN_LEDGER_LIMIT_MAX = 100;
+
+function serializeAdminWallet(row: AdminWalletJoinRow) {
+  const initialized = row.wallet_user_id != null;
+  return {
+    user_id: row.user_id,
+    nickname: row.nickname,
+    email: row.email,
+    role: row.role,
+    status: row.status,
+    coins: initialized ? (row.coins ?? TOWN_INITIAL_COINS) : TOWN_INITIAL_COINS,
+    total_earned: initialized ? (row.total_earned ?? TOWN_INITIAL_COINS) : TOWN_INITIAL_COINS,
+    checkin_streak: row.checkin_streak ?? 0,
+    updated_at: row.updated_at ?? null,
+    wallet_initialized: initialized,
+  };
+}
+
 function parsePositiveInt(value: unknown, label = 'ID'): number {
   const num = Number.parseInt(String(value ?? ''), 10);
   if (!Number.isFinite(num) || num <= 0) {
@@ -1450,5 +1492,215 @@ export async function registerTownRoutes(app: FastifyInstance): Promise<void> {
     });
 
     return reply.send({ ok: true, id });
+  });
+
+  // ---------- 管理员钱包管理：列表与搜索 ----------
+  app.get('/api/admin/town/wallets', async (request, reply) => {
+    requireAdmin(request);
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    const keyword = typeof query.q === 'string' ? query.q.trim() : '';
+
+    const rawPage = Number.parseInt(String(query.page ?? '1'), 10);
+    const rawSize = Number.parseInt(String(query.size ?? '20'), 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const size =
+      Number.isFinite(rawSize) && rawSize > 0 ? Math.min(rawSize, ADMIN_WALLET_PAGE_MAX) : 20;
+    const offset = (page - 1) * size;
+
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (keyword) {
+      const numericId = /^\d+$/.test(keyword) ? Number.parseInt(keyword, 10) : null;
+      if (numericId !== null && Number.isSafeInteger(numericId) && numericId > 0) {
+        conditions.push('(u.id = ? OR u.nickname LIKE ? OR u.email LIKE ?)');
+        params.push(numericId, `%${keyword}%`, `%${keyword}%`);
+      } else {
+        conditions.push('(u.nickname LIKE ? OR u.email LIKE ?)');
+        params.push(`%${keyword}%`, `%${keyword}%`);
+      }
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const db = getDb();
+
+    const total = (
+      db.prepare(`SELECT COUNT(*) AS c FROM users u ${where}`).get(...params) as { c: number }
+    ).c;
+
+    const rows = db
+      .prepare(
+        `SELECT u.id AS user_id, u.nickname, u.email, u.role, u.status,
+                w.user_id AS wallet_user_id, w.coins, w.total_earned, w.checkin_streak, w.updated_at
+           FROM users u
+           LEFT JOIN town_wallets w ON w.user_id = u.id
+           ${where}
+          ORDER BY COALESCE(w.coins, ?) DESC, COALESCE(w.updated_at, 0) DESC, u.id ASC
+          LIMIT ? OFFSET ?`,
+      )
+      .all(...params, TOWN_INITIAL_COINS, size, offset) as AdminWalletJoinRow[];
+
+    return reply.send({
+      ok: true,
+      page,
+      size,
+      total,
+      items: rows.map(serializeAdminWallet),
+    });
+  });
+
+  // ---------- 管理员钱包管理：查询用户收支流水 ----------
+  app.get('/api/admin/town/wallets/:userId/ledger', async (request, reply) => {
+    requireAdmin(request);
+    const userId = parsePositiveInt((request.params as Record<string, unknown>).userId, '用户ID');
+    const query = (request.query ?? {}) as Record<string, unknown>;
+    const rawLimit = Number.parseInt(String(query.limit ?? '30'), 10);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, ADMIN_LEDGER_LIMIT_MAX) : 30;
+
+    const db = getDb();
+    const userRow = db
+      .prepare(
+        `SELECT u.id AS user_id, u.nickname, u.email, u.role, u.status,
+                w.user_id AS wallet_user_id, w.coins, w.total_earned, w.checkin_streak, w.updated_at
+           FROM users u
+           LEFT JOIN town_wallets w ON w.user_id = u.id
+          WHERE u.id = ?`,
+      )
+      .get(userId) as AdminWalletJoinRow | undefined;
+
+    if (!userRow) throw Errors.notFound('用户不存在');
+
+    const items = db
+      .prepare(
+        `SELECT id, delta, balance_after, reason, ref_id, created_at
+           FROM town_ledger
+          WHERE user_id = ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?`,
+      )
+      .all(userId, limit) as TownLedgerRow[];
+
+    return reply.send({
+      ok: true,
+      wallet: serializeAdminWallet(userRow),
+      items,
+    });
+  });
+
+  // ---------- 管理员钱包管理：加币 / 扣币调账 ----------
+  app.post('/api/admin/town/wallets/:userId/adjust', async (request, reply) => {
+    assertCsrf(request);
+    const admin = requireAdmin(request);
+    const userId = parsePositiveInt((request.params as Record<string, unknown>).userId, '用户ID');
+    const body = (request.body ?? {}) as Record<string, unknown>;
+
+    const rawDelta = body.delta;
+    if (
+      typeof rawDelta !== 'number' ||
+      !Number.isSafeInteger(rawDelta) ||
+      rawDelta === 0 ||
+      rawDelta < -ADMIN_WALLET_DELTA_LIMIT ||
+      rawDelta > ADMIN_WALLET_DELTA_LIMIT
+    ) {
+      throw Errors.badRequest(
+        `变动金额必须为非零整数，且范围在 -${ADMIN_WALLET_DELTA_LIMIT.toLocaleString('en-US')} 至 ${ADMIN_WALLET_DELTA_LIMIT.toLocaleString('en-US')} 之间`,
+        'INVALID_DELTA',
+      );
+    }
+    const delta = rawDelta;
+
+    if (body.note !== undefined && body.note !== null && typeof body.note !== 'string') {
+      throw Errors.badRequest('备注格式不正确', 'INVALID_NOTE');
+    }
+    const note = cleanText(body.note, 120);
+    const refId = note ? `admin:${admin.id} | ${note}` : `admin:${admin.id}`;
+
+    const db = getDb();
+    const result = db.transaction(() => {
+      const target = db
+        .prepare('SELECT id, nickname, email, role, status FROM users WHERE id = ?')
+        .get(userId) as
+        | {
+            id: number;
+            nickname: string;
+            email: string;
+            role: 'user' | 'admin';
+            status: 'pending' | 'active' | 'rejected' | 'banned';
+          }
+        | undefined;
+      if (!target) throw Errors.notFound('目标用户不存在');
+
+      const ts = now();
+      const wallet = ensureWallet(db, userId, ts);
+      const beforeCoins = wallet.coins;
+      const nextCoins = beforeCoins + delta;
+
+      if (nextCoins < 0) {
+        throw Errors.badRequest(
+          `余额不足，当前余额 ${beforeCoins} 币，不能扣为负数`,
+          'INSUFFICIENT_COINS',
+        );
+      }
+
+      const nextTotalEarned = delta > 0 ? wallet.total_earned + delta : wallet.total_earned;
+
+      db.prepare(
+        `UPDATE town_wallets
+            SET coins = ?, total_earned = ?, updated_at = ?
+          WHERE user_id = ?`,
+      ).run(nextCoins, nextTotalEarned, ts, userId);
+
+      db.prepare(
+        `INSERT INTO town_ledger (user_id, delta, balance_after, reason, ref_id, created_at)
+         VALUES (?, ?, ?, 'admin_adjust', ?, ?)`,
+      ).run(userId, delta, nextCoins, refId, ts);
+
+      return {
+        target,
+        beforeCoins,
+        coins: nextCoins,
+        total_earned: nextTotalEarned,
+        checkin_streak: wallet.checkin_streak,
+        updated_at: ts,
+      };
+    })();
+
+    writeAudit({
+      actorId: admin.id,
+      action: 'admin.town.wallet.adjust',
+      targetType: 'town_wallet',
+      targetId: userId,
+      detail: {
+        targetNickname: result.target.nickname,
+        beforeCoins: result.beforeCoins,
+        afterCoins: result.coins,
+        delta,
+        note: note || null,
+      },
+      ip: request.ip,
+    });
+
+    presence.notifyWalletUpdated(userId, result.coins, delta, note);
+
+    return reply.send({
+      ok: true,
+      wallet: {
+        user_id: result.target.id,
+        nickname: result.target.nickname,
+        email: result.target.email,
+        role: result.target.role,
+        status: result.target.status,
+        coins: result.coins,
+        total_earned: result.total_earned,
+        checkin_streak: result.checkin_streak,
+        updated_at: result.updated_at,
+        wallet_initialized: true,
+      },
+      before_coins: result.beforeCoins,
+      coins: result.coins,
+      delta,
+      note: note || null,
+    });
   });
 }

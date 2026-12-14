@@ -42,6 +42,7 @@ export interface TownSocketOptions {
   onJukebox: (track: TownJukeboxEntry) => void;
   onBillboardUpdated: (slotId: string) => void;
   onNoticeAdded: (notice: TownNotice) => void;
+  onWalletUpdated?: (payload: { coins: number; delta: number; note: string }) => void;
   onStatus: (status: TownSocketStatus, message?: string) => void;
   onServerError?: (code: string, message: string) => void;
 }
@@ -281,6 +282,16 @@ export function createTownSocket(options: TownSocketOptions): TownSocketClient {
       case 'notice_added': {
         if (msg.notice && typeof msg.notice === 'object') {
           options.onNoticeAdded(msg.notice as TownNotice);
+        }
+        break;
+      }
+      case 'wallet_updated': {
+        if (typeof msg.coins === 'number' && typeof msg.delta === 'number') {
+          options.onWalletUpdated?.({
+            coins: msg.coins,
+            delta: msg.delta,
+            note: typeof msg.note === 'string' ? msg.note : '',
+          });
         }
         break;
       }

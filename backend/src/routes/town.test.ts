@@ -411,4 +411,243 @@ describe('2D 像素艺术街区全栈路由', () => {
     });
     assert.equal(del.statusCode, 200);
   });
+
+  it('管理员钱包管理：列表/搜索（含未初始化用户）、加扣币、防负防非法、鉴权与流水倒序', async () => {
+    const admin = createUserWithSession('WalletAdmin', 'wallet-admin@example.com', 'admin');
+    const freshUser = createUserWithSession('FreshResident', 'fresh-res@example.com');
+    const otherUser = createUserWithSession('OtherResident', 'other-res@example.com');
+
+    // 1. 非管理员调用返回 403
+    const forbiddenList = await app.inject({
+      method: 'GET',
+      url: '/api/admin/town/wallets',
+      headers: { cookie: freshUser.cookie },
+    });
+    assert.equal(forbiddenList.statusCode, 403);
+
+    const forbiddenLedger = await app.inject({
+      method: 'GET',
+      url: `/api/admin/town/wallets/${freshUser.id}/ledger`,
+      headers: { cookie: freshUser.cookie },
+    });
+    assert.equal(forbiddenLedger.statusCode, 403);
+
+    const forbiddenAdjust = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/wallets/${freshUser.id}/adjust`,
+      headers: { cookie: freshUser.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { delta: 100, note: '越权测试' },
+    });
+    assert.equal(forbiddenAdjust.statusCode, 403);
+
+    // 2. 管理员查询与搜索钱包列表（含未初始化钱包用户）
+    const listAll = await app.inject({
+      method: 'GET',
+      url: '/api/admin/town/wallets?page=1&size=50',
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(listAll.statusCode, 200);
+    const listAllBody = listAll.json() as {
+      ok: boolean;
+      total: number;
+      items: Array<{
+        user_id: number;
+        nickname: string;
+        email: string;
+        coins: number;
+        total_earned: number;
+        wallet_initialized: boolean;
+      }>;
+    };
+    assert.equal(listAllBody.ok, true);
+    const freshEntry = listAllBody.items.find((u) => u.user_id === freshUser.id);
+    assert.ok(freshEntry);
+    assert.equal(freshEntry.coins, 100);
+    assert.equal(freshEntry.total_earned, 100);
+    assert.equal(freshEntry.wallet_initialized, false);
+
+    // 按昵称搜索
+    const searchNick = await app.inject({
+      method: 'GET',
+      url: '/api/admin/town/wallets?q=FreshResident',
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(searchNick.statusCode, 200);
+    const searchNickBody = searchNick.json() as { total: number; items: Array<{ user_id: number }> };
+    assert.equal(searchNickBody.total, 1);
+    assert.equal(searchNickBody.items[0].user_id, freshUser.id);
+
+    // 按邮箱模糊搜索
+    const searchEmail = await app.inject({
+      method: 'GET',
+      url: '/api/admin/town/wallets?q=other-res@',
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(searchEmail.statusCode, 200);
+    assert.equal((searchEmail.json() as { items: Array<{ user_id: number }> }).items[0].user_id, otherUser.id);
+
+    // 按数字 ID 精确搜索
+    const searchId = await app.inject({
+      method: 'GET',
+      url: `/api/admin/town/wallets?q=${freshUser.id}`,
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(searchId.statusCode, 200);
+    assert.ok(
+      (searchId.json() as { items: Array<{ user_id: number }> }).items.some(
+        (u) => u.user_id === freshUser.id,
+      ),
+    );
+
+    // 3. 非法 delta（0、小数、超界、非数字）全部被 400 拒绝
+    for (const badDelta of [0, 12.5, -0.1, 1_000_001, -1_000_001, '100', null]) {
+      const badRes = await app.inject({
+        method: 'POST',
+        url: `/api/admin/town/wallets/${freshUser.id}/adjust`,
+        headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+        payload: { delta: badDelta },
+      });
+      assert.equal(badRes.statusCode, 400, `delta=${String(badDelta)} 应返回 400`);
+    }
+
+    // 4. 扣至负数被 400 拒绝且不会误建钱包（事务回滚）
+    const overDeduct = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/wallets/${freshUser.id}/adjust`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { delta: -150, note: '尝试扣成负数' },
+    });
+    assert.equal(overDeduct.statusCode, 400);
+
+    const db = getDb();
+    const stillNoWallet = db
+      .prepare('SELECT user_id FROM town_wallets WHERE user_id = ?')
+      .get(freshUser.id);
+    assert.equal(stillNoWallet, undefined);
+
+    // 5. 管理员加币：自动初始化钱包、coins 与 total_earned 递增、写入 town_ledger 与 audit_logs
+    const addRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/wallets/${freshUser.id}/adjust`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { delta: 500, note: '  活动奖励  ' },
+    });
+    assert.equal(addRes.statusCode, 200);
+    const addBody = addRes.json() as {
+      ok: boolean;
+      before_coins: number;
+      coins: number;
+      delta: number;
+      note: string;
+      wallet: { coins: number; total_earned: number; wallet_initialized: boolean };
+    };
+    assert.equal(addBody.ok, true);
+    assert.equal(addBody.before_coins, 100);
+    assert.equal(addBody.coins, 600);
+    assert.equal(addBody.delta, 500);
+    assert.equal(addBody.note, '活动奖励');
+    assert.equal(addBody.wallet.coins, 600);
+    assert.equal(addBody.wallet.total_earned, 600);
+    assert.equal(addBody.wallet.wallet_initialized, true);
+
+    const auditRow = db
+      .prepare(
+        `SELECT actor_id, action, target_type, target_id, detail
+           FROM audit_logs
+          WHERE action = 'admin.town.wallet.adjust' AND target_id = ?
+          ORDER BY id DESC
+          LIMIT 1`,
+      )
+      .get(String(freshUser.id)) as
+      | { actor_id: number; action: string; target_type: string; target_id: string; detail: string }
+      | undefined;
+    assert.ok(auditRow);
+    assert.equal(auditRow.actor_id, admin.id);
+    assert.equal(auditRow.target_type, 'town_wallet');
+    const detail = JSON.parse(auditRow.detail) as {
+      beforeCoins: number;
+      afterCoins: number;
+      delta: number;
+      note: string;
+    };
+    assert.equal(detail.beforeCoins, 100);
+    assert.equal(detail.afterCoins, 600);
+    assert.equal(detail.delta, 500);
+    assert.equal(detail.note, '活动奖励');
+
+    // 6. 管理员扣币成功（coins 减少，total_earned 不变），再次超扣被拒
+    const subRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/wallets/${freshUser.id}/adjust`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { delta: -250, note: '违规扣回' },
+    });
+    assert.equal(subRes.statusCode, 200);
+    const subBody = subRes.json() as {
+      before_coins: number;
+      coins: number;
+      wallet: { coins: number; total_earned: number };
+    };
+    assert.equal(subBody.before_coins, 600);
+    assert.equal(subBody.coins, 350);
+    assert.equal(subBody.wallet.total_earned, 600);
+
+    const overDeduct2 = await app.inject({
+      method: 'POST',
+      url: `/api/admin/town/wallets/${freshUser.id}/adjust`,
+      headers: { cookie: admin.cookie, 'x-csrf-token': CSRF_TOKEN },
+      payload: { delta: -351 },
+    });
+    assert.equal(overDeduct2.statusCode, 400);
+
+    // 7. 查询用户流水：按 created_at DESC, id DESC 倒序返回，包含最新扣币、加币与欢迎礼
+    const ledgerRes = await app.inject({
+      method: 'GET',
+      url: `/api/admin/town/wallets/${freshUser.id}/ledger?limit=20`,
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(ledgerRes.statusCode, 200);
+    const ledgerBody = ledgerRes.json() as {
+      ok: boolean;
+      wallet: { user_id: number; coins: number; total_earned: number; wallet_initialized: boolean };
+      items: Array<{
+        id: number;
+        delta: number;
+        balance_after: number;
+        reason: string;
+        ref_id: string | null;
+        created_at: number;
+      }>;
+    };
+    assert.equal(ledgerBody.ok, true);
+    assert.equal(ledgerBody.wallet.coins, 350);
+    assert.equal(ledgerBody.wallet.total_earned, 600);
+    assert.equal(ledgerBody.wallet.wallet_initialized, true);
+    assert.equal(ledgerBody.items.length, 3);
+
+    // 校验倒序排列
+    assert.equal(ledgerBody.items[0].reason, 'admin_adjust');
+    assert.equal(ledgerBody.items[0].delta, -250);
+    assert.equal(ledgerBody.items[0].balance_after, 350);
+    assert.equal(ledgerBody.items[0].ref_id, `admin:${admin.id} | 违规扣回`);
+
+    assert.equal(ledgerBody.items[1].reason, 'admin_adjust');
+    assert.equal(ledgerBody.items[1].delta, 500);
+    assert.equal(ledgerBody.items[1].balance_after, 600);
+    assert.equal(ledgerBody.items[1].ref_id, `admin:${admin.id} | 活动奖励`);
+
+    assert.equal(ledgerBody.items[2].reason, 'welcome_bonus');
+    assert.equal(ledgerBody.items[2].delta, 100);
+    assert.equal(ledgerBody.items[2].balance_after, 100);
+    assert.ok(ledgerBody.items[0].id > ledgerBody.items[1].id);
+    assert.ok(ledgerBody.items[1].id > ledgerBody.items[2].id);
+
+    // 不存在用户返回 404
+    const missingLedger = await app.inject({
+      method: 'GET',
+      url: '/api/admin/town/wallets/999999/ledger',
+      headers: { cookie: admin.cookie },
+    });
+    assert.equal(missingLedger.statusCode, 404);
+  });
 });

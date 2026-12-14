@@ -464,6 +464,28 @@ export interface AdminTownOverviewResponse {
   notices: TownNotice[];
 }
 
+export interface AdminTownWalletItem {
+  user_id: number;
+  nickname: string;
+  email: string;
+  role: 'user' | 'admin';
+  status: 'pending' | 'active' | 'rejected' | 'banned';
+  coins: number;
+  total_earned: number;
+  checkin_streak: number;
+  updated_at: number | null;
+  wallet_initialized: boolean;
+}
+
+export interface AdminTownLedgerItem {
+  id: number;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  ref_id: string | null;
+  created_at: number;
+}
+
 function adminUserAction(id: number, action: 'approve' | 'reject' | 'ban' | 'unban', note?: string) {
   return request<{ ok: true; status: string }>(`/api/admin/users/${id}/${action}`, {
     method: 'POST',
@@ -995,6 +1017,40 @@ export const api = {
       deleteNotice: (id: number) =>
         request<{ ok: true; id: number }>(`/api/admin/town/notices/${id}`, {
           method: 'DELETE',
+        }),
+
+      wallets: (input: { q?: string; page?: number; size?: number } = {}) => {
+        const params = new URLSearchParams();
+        if (input.q) params.set('q', input.q);
+        params.set('page', String(input.page ?? 1));
+        params.set('size', String(input.size ?? 20));
+        return request<{
+          ok: true;
+          page: number;
+          size: number;
+          total: number;
+          items: AdminTownWalletItem[];
+        }>(`/api/admin/town/wallets?${params.toString()}`);
+      },
+
+      walletLedger: (userId: number, limit = 30) =>
+        request<{
+          ok: true;
+          wallet: AdminTownWalletItem;
+          items: AdminTownLedgerItem[];
+        }>(`/api/admin/town/wallets/${userId}/ledger?limit=${limit}`),
+
+      adjustWallet: (userId: number, input: { delta: number; note?: string }) =>
+        request<{
+          ok: true;
+          wallet: AdminTownWalletItem;
+          before_coins: number;
+          coins: number;
+          delta: number;
+          note: string | null;
+        }>(`/api/admin/town/wallets/${userId}/adjust`, {
+          method: 'POST',
+          body: JSON.stringify(input),
         }),
     },
   },
