@@ -136,6 +136,7 @@ let scene: HallScene | null = null;
 let presence: HallPresenceClient | null = null;
 let unsubscribe: (() => void) | null = null;
 let initToken = 0;
+let pageLoading = false;
 
 const activeGameMeta = computed(() =>
   activeRing.value ? GAME_META[activeRing.value] : null,
@@ -153,7 +154,8 @@ const durationOptions = computed(() =>
 const pages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 const heading = computed(() => {
   if (mode.value === 'visit') {
-    return inviteOwner.value ? `${inviteOwner.value.nickname} 的展厅` : '私密展厅';
+    if (inviteOwner.value) return `${inviteOwner.value.nickname} 的展厅`;
+    return isPublicVisit.value ? '私人展厅' : '私密展厅';
   }
   return blueprint.value.title;
 });
@@ -236,7 +238,7 @@ function changeQuality(next: HallQuality): void {
   toast(`画质已切换为「${HALL_QUALITY_LABELS[next]}」`);
 }
 
-async function fetchWorks(): Promise<void> {
+async function fetchWorks(options?: { page?: number; sort?: 'latest' | 'hot' }): Promise<void> {
   if (mode.value === 'visit') {
     let owner: { id: number; nickname: string };
     let artworks: Array<{ id: number; title: string; status: 'draft' | 'published' | 'removed' }>;
@@ -287,7 +289,9 @@ async function fetchWorks(): Promise<void> {
     return;
   }
 
-  const res = await api.gallery({ page: page.value, size: PAGE_SIZE, sort: sort.value });
+  const targetPage = options?.page ?? page.value;
+  const targetSort = options?.sort ?? sort.value;
+  const res = await api.gallery({ page: targetPage, size: PAGE_SIZE, sort: targetSort });
   works.value = res.items.map((item) => ({
     id: item.id,
     title: item.title,
@@ -371,6 +375,7 @@ function destroyScene(): void {
 
 async function boot(): Promise<void> {
   const token = ++initToken;
+  pageLoading = false;
   destroyScene();
   loading.value = true;
   ready.value = false;
@@ -506,9 +511,11 @@ function onSceneEvent(event: HallEvent): void {
 
 function requestLock(): void {
   const canvas = canvasRef.value;
-  if (!canvas || sceneError.value || activeArtwork.value) return;
+  if (!canvas || sceneError.value || activeArtwork.value || inviteOpen.value || activeRing.value) {
+    return;
+  }
   if (document.pointerLockElement !== canvas) {
-    canvas.requestPointerLock();
+    void Promise.resolve(canvas.requestPointerLock()).catch(() => {});
   }
 }
 
@@ -549,31 +556,42 @@ async function handleDoor(kind: 'prev' | 'next'): Promise<void> {
 }
 
 async function goToPage(next: number, direction: 'prev' | 'next'): Promise<void> {
-  page.value = next;
+  if (pageLoading) return;
+  const token = initToken;
+  pageLoading = true;
   try {
-    await fetchWorks();
+    await fetchWorks({ page: next });
+    if (token !== initToken) return;
+    page.value = next;
     scene?.setArtworks(works.value);
+    const depth = blueprint.value.size[2];
+    if (direction === 'next') {
+      scene?.teleport([0, 0, depth / 2 - 4], 180);
+    } else {
+      scene?.teleport([0, 0, -depth / 2 + 4], 0);
+    }
   } catch (error) {
-    toast(describeError(error));
-  }
-  const depth = blueprint.value.size[2];
-  if (direction === 'next') {
-    scene?.teleport([0, 0, depth / 2 - 4], 180);
-  } else {
-    scene?.teleport([0, 0, -depth / 2 + 4], 0);
+    if (token === initToken) toast(describeError(error));
+  } finally {
+    if (token === initToken) pageLoading = false;
   }
 }
 
 async function changeSort(value: 'latest' | 'hot'): Promise<void> {
-  if (sort.value === value || mode.value === 'mine') return;
-  sort.value = value;
-  page.value = 1;
+  if (sort.value === value || mode.value === 'mine' || pageLoading) return;
+  const token = initToken;
+  pageLoading = true;
   try {
-    await fetchWorks();
+    await fetchWorks({ page: 1, sort: value });
+    if (token !== initToken) return;
+    sort.value = value;
+    page.value = 1;
     scene?.setArtworks(works.value);
     toast(value === 'hot' ? '已按最受欢迎重新布展' : '已按最新入藏重新布展');
   } catch (error) {
-    toast(describeError(error));
+    if (token === initToken) toast(describeError(error));
+  } finally {
+    if (token === initToken) pageLoading = false;
   }
 }
 
@@ -584,6 +602,7 @@ function switchMode(next: 'public' | 'mine'): void {
 
 async function openInvite(): Promise<void> {
   inviteOpen.value = true;
+  if (document.pointerLockElement) document.exitPointerLock();
   if (!invitePath.value && !inviteLoading.value) await createInvite();
 }
 
@@ -762,7 +781,9 @@ onBeforeUnmount(() => {
         <p>{{ pageLabel }}</p>
       </div>
       <div class="hall-tools">
-        <span v-if="mode === 'visit'" class="hall-visit-badge">受邀参观</span>
+        <span v-if="mode === 'visit'" class="hall-visit-badge">
+          {{ isPublicVisit ? '公开参观' : '受邀参观' }}
+        </span>
         <div v-else class="hall-seg" role="group" aria-label="展厅切换">
           <button
             type="button"
@@ -1033,7 +1054,15 @@ onBeforeUnmount(() => {
 
     <!-- 进入 / 暂停 -->
     <div
-      v-if="!loading && !sceneError && !accessError && !locked && !activeArtwork && !activeRing"
+      v-if="
+        !loading &&
+        !sceneError &&
+        !accessError &&
+        !locked &&
+        !activeArtwork &&
+        !activeRing &&
+        !inviteOpen
+      "
       class="hall-gate"
       @click.self="requestLock"
     >
@@ -1109,8 +1138,20 @@ onBeforeUnmount(() => {
     <!-- 无权限 -->
     <div v-if="accessError" class="hall-block">
       <div class="hall-gate-card">
-        <span class="hall-eyebrow">{{ mode === 'visit' ? 'INVITATION' : 'PRIVATE VIEW' }}</span>
-        <h2>{{ mode === 'visit' ? '邀请无法使用' : '本厅暂未开放' }}</h2>
+        <span class="hall-eyebrow">{{
+          mode === 'visit'
+            ? isPublicVisit
+              ? 'PUBLIC VISIT'
+              : 'INVITATION'
+            : 'PRIVATE VIEW'
+        }}</span>
+        <h2>{{
+          mode === 'visit'
+            ? isPublicVisit
+              ? '无法参观展厅'
+              : '邀请无法使用'
+            : '本厅暂未开放'
+        }}</h2>
         <p class="hall-gate-text">{{ accessError }}</p>
         <div class="hall-gate-actions">
           <button class="hall-btn hall-btn-primary" type="button" @click="router.push('/')">返回首页</button>

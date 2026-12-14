@@ -4,7 +4,7 @@
  */
 import * as pc from 'playcanvas';
 import { MATERIALS, resolveMaterial } from '../kit/materials';
-import { TEXTURE_RECIPES, heightToNormal, hexToRgb } from '../procedural/textures';
+import { getProceduralTexturePixels, hexToRgb } from '../procedural/textures';
 import type { MaterialDef, MaterialRole, ThemeKey } from '../types';
 
 export function hexColor(hex: string): pc.Color {
@@ -33,14 +33,10 @@ export class MaterialLibrary {
     const cached = this.textures.get(id);
     if (cached) return cached;
 
-    const recipe = TEXTURE_RECIPES[key];
-    if (!recipe) return null;
-    const data = recipe();
-    let pixels: Uint8ClampedArray = data.color;
-    if (!srgb) {
-      if (!data.height) return null;
-      pixels = heightToNormal(data.height, data.size, 6);
-    }
+    const data = getProceduralTexturePixels(key);
+    if (!data) return null;
+    const pixels = srgb ? data.color : data.normal;
+    if (!pixels) return null;
     const texture = new pc.Texture(this.app.graphicsDevice, {
       name: id,
       width: data.size,

@@ -14,10 +14,17 @@ const TICK_MS = 100;
 const COUNTDOWN_MS = 3000;
 const RESULTS_MS = 30_000;
 const EMPTY_ROOM_TTL = 60_000;
+const WAITING_CONNECT_TIMEOUT = 30_000;
 const EXPECT_TTL = 5 * 60_000;
 const DISCONNECT_GRACE = 10_000;
 const MAX_ROOMS = 80;
 const MAX_MESSAGE_BYTES = 2048;
+/** 允许的最大水平移动速度（m/s），为正常冲刺（~11m/s）与网络抖动留出余量 */
+const MAX_HORIZONTAL_SPEED = 18;
+/** 允许的最大向上垂直速度（m/s），为跳跃与物理微弹留出余量 */
+const MAX_UPWARD_SPEED = 12;
+const GRAFFITI_MAX_Y = 5.5;
+const LTS_JUMP_HEADROOM = 2.5;
 
 // 涂鸦场地：28m × 20m，网格 1m
 export const ARENA_WIDTH = 28;
@@ -78,6 +85,7 @@ interface GamePlayer {
   colorIndex: number;
   socket: WebSocket | null;
   connected: boolean;
+  joinedAt: number;
   disconnectedAt: number;
   x: number;
   y: number;
@@ -95,6 +103,8 @@ interface GamePlayer {
   frozenAt: { x: number; y: number; z: number } | null;
   cells: number;
   lastStateAt: number;
+  lastMoveAt: number;
+  lastMessageAt: number;
   lastItemAt: number;
 }
 
@@ -116,6 +126,21 @@ interface RewardBox {
   z: number;
 }
 
+interface GameResultEntry {
+  user_id: number;
+  nickname: string;
+  rank: number;
+  score: number;
+  color: string;
+}
+
+interface GameResultsSnapshot {
+  game: HallGame;
+  winnerId: number;
+  items: GameResultEntry[];
+  resetAt: number;
+}
+
 interface GameRoom {
   id: string;
   game: HallGame;
@@ -134,6 +159,7 @@ interface GameRoom {
   resetAt: number;
   matchId: string;
   resultRecorded: boolean;
+  lastResults: GameResultsSnapshot | null;
   // 涂鸦
   grid: Int16Array;
   paintDelta: Array<[number, number]>;
@@ -287,6 +313,11 @@ export class HallGameRooms {
   }
 
   createRoom(user: { id: number; nickname: string }, input: CreateRoomInput): RoomSummary {
+    for (const existing of this.rooms.values()) {
+      if (existing.hostId === user.id && existing.players.has(user.id)) {
+        throw new Error('USER_ROOM_LIMIT');
+      }
+    }
     if (this.rooms.size >= MAX_ROOMS) {
       throw new Error('ROOM_LIMIT');
     }
@@ -309,6 +340,7 @@ export class HallGameRooms {
       resetAt: 0,
       matchId: '',
       resultRecorded: false,
+      lastResults: null,
       grid: new Int16Array(GRID_W * GRID_H),
       paintDelta: [],
       boxes: [],
@@ -397,17 +429,21 @@ export class HallGameRooms {
       }
 
       const member = existing ?? this.addPlayer(target, { id: user.id, nickname: user.nickname });
-      // 同一账号重复连接（例如刷新页面）时替换旧连接
-      if (member.socket && member.socket !== socket) {
+      const nowTs = Date.now();
+      // 先切换当前引用再关旧连接，防止旧 socket 同步/异步触发 close 时误踢新连接
+      const previousSocket = member.socket;
+      member.socket = socket;
+      member.connected = true;
+      member.disconnectedAt = 0;
+      member.lastMessageAt = nowTs;
+      member.lastMoveAt = nowTs;
+      if (previousSocket && previousSocket !== socket) {
         try {
-          member.socket.close(1000, 'replaced');
+          previousSocket.close(1000, 'replaced');
         } catch {
           // ignore
         }
       }
-      member.socket = socket;
-      member.connected = true;
-      member.disconnectedAt = 0;
       if (helloTimeout) {
         clearTimeout(helloTimeout);
         helloTimeout = null;
@@ -418,11 +454,27 @@ export class HallGameRooms {
 
       this.send(socket, {
         type: 'joined',
+        now: nowTs,
         selfId: user.id,
+        selfPos: {
+          x: +member.x.toFixed(2),
+          y: +member.y.toFixed(2),
+          z: +member.z.toFixed(2),
+          yaw: +member.yaw.toFixed(3),
+        },
+        selfAlive: member.alive,
         room: summary(target),
         startAt: target.startAt,
+        endsAt: target.endsAt,
+        resetAt: target.resetAt,
         players: roster(target),
         tiles: target.game === 'lts' ? this.tileList(target) : [],
+        paint: target.game === 'graffiti' ? this.paintSnapshot(target) : [],
+        boxes:
+          target.game === 'graffiti'
+            ? target.boxes.map((box) => ({ id: box.id, x: +box.x.toFixed(2), z: +box.z.toFixed(2) }))
+            : [],
+        results: target.phase === 'results' ? target.lastResults : null,
       });
       this.broadcastRoster(target);
       if (reconnect && target.phase === 'playing') {
@@ -437,10 +489,17 @@ export class HallGameRooms {
     socket.on('message', (raw: unknown) => {
       const message = readMessage(raw);
       if (!message) return;
+      if (message.type === 'ping') {
+        const at = Date.now();
+        if (player) player.lastMessageAt = at;
+        this.send(socket, { type: 'pong', now: at });
+        return;
+      }
       if (!player || !room) {
         if (message.type === 'hello') attach(message);
         return;
       }
+      player.lastMessageAt = Date.now();
       switch (message.type) {
         case 'state':
           this.updateState(room, player, message);
@@ -467,14 +526,18 @@ export class HallGameRooms {
         clearTimeout(helloTimeout);
         helloTimeout = null;
       }
-      if (!room || !player) return;
+      if (!room || !player || player.socket !== socket) return;
       player.socket = null;
       player.connected = false;
       player.disconnectedAt = Date.now();
-      this.broadcastRoster(room);
       if (room.phase === 'waiting') {
         this.removeWaitingPlayer(room, player);
+        return;
       }
+      if (room.phase === 'results' && room.hostId === player.userId) {
+        this.ensureHost(room);
+      }
+      this.broadcastRoster(room);
     });
 
     socket.on('error', () => {
@@ -494,9 +557,11 @@ export class HallGameRooms {
   }
 
   private addPlayer(room: GameRoom, user: { id: number; nickname: string }): GamePlayer {
+    const nowTs = Date.now();
     const existing = room.players.get(user.id);
     if (existing) {
       existing.nickname = user.nickname;
+      if (!existing.connected) existing.joinedAt = nowTs;
       return existing;
     }
     const used = new Set([...room.players.values()].map((player) => player.colorIndex));
@@ -508,6 +573,7 @@ export class HallGameRooms {
       colorIndex,
       socket: null,
       connected: false,
+      joinedAt: nowTs,
       disconnectedAt: 0,
       x: 0,
       y: 1.05,
@@ -525,26 +591,57 @@ export class HallGameRooms {
       frozenAt: null,
       cells: 0,
       lastStateAt: 0,
+      lastMoveAt: nowTs,
+      lastMessageAt: nowTs,
       lastItemAt: 0,
     };
     room.players.set(user.id, player);
     return player;
   }
 
+  /** 确保房间拥有有效房主：优先移交给首位在线玩家，否则退回房间内首位玩家 */
+  private ensureHost(room: GameRoom): boolean {
+    const current = room.players.get(room.hostId);
+    if (current && current.connected) return false;
+    const next =
+      [...room.players.values()].find((candidate) => candidate.connected) ??
+      room.players.values().next().value;
+    const nextId = next?.userId ?? 0;
+    if (nextId === room.hostId) return false;
+    room.hostId = nextId;
+    return true;
+  }
+
   private removeWaitingPlayer(room: GameRoom, player: GamePlayer): void {
     room.players.delete(player.userId);
     room.expected.delete(player.userId);
-    if (room.hostId === player.userId) {
-      const next = [...room.players.values()].find((candidate) => candidate.connected);
-      room.hostId = next?.userId ?? 0;
-    }
+    this.ensureHost(room);
     this.broadcastRoster(room);
+  }
+
+  private paintSnapshot(room: GameRoom): Array<[number, number]> {
+    const cells: Array<[number, number]> = [];
+    for (let index = 0; index < room.grid.length; index++) {
+      const code = room.grid[index];
+      if (code > 0) cells.push([index, code - 1]);
+    }
+    return cells;
+  }
+
+  private maxLegalY(room: GameRoom, alive: boolean): number {
+    if (room.game === 'graffiti') return GRAFFITI_MAX_Y;
+    const topSurfaceY =
+      BASE_Y + Math.max(0, room.layers - 1) * LAYER_GAP + HEX_THICKNESS / 2;
+    return alive ? topSurfaceY + 1.05 + LTS_JUMP_HEADROOM : topSurfaceY + 14;
   }
 
   private updateState(room: GameRoom, player: GamePlayer, message: Record<string, unknown>): void {
     const at = Date.now();
     if (at - player.lastStateAt < 45) return;
+    const prevMoveAt = player.lastMoveAt || room.startedAt || at;
     player.lastStateAt = at;
+    player.lastMoveAt = at;
+
     if (room.phase === 'playing' && player.freezeUntil > at) {
       // 冰冻期间服务端保留最后位置，防止客户端继续滑动
       const frozen = player.frozenAt;
@@ -555,9 +652,36 @@ export class HallGameRooms {
       }
       return;
     }
-    player.x = finite(message.x, -40, 40);
-    player.y = finite(message.y, -20, 40);
-    player.z = finite(message.z, -40, 40);
+
+    const maxX = room.game === 'graffiti' ? ARENA_WIDTH / 2 : 24;
+    const maxZ = room.game === 'graffiti' ? ARENA_DEPTH / 2 : 24;
+    const minY = room.game === 'graffiti' ? -2 : -20;
+    const maxY = this.maxLegalY(room, room.phase === 'playing' ? player.alive : false);
+
+    let nextX = finite(message.x, -maxX, maxX);
+    let nextY = finite(message.y, minY, maxY);
+    let nextZ = finite(message.z, -maxZ, maxZ);
+
+    if (room.phase === 'playing' && player.alive) {
+      const dtSec = Math.min(1.5, Math.max(0.05, (at - prevMoveAt) / 1000));
+      const dx = nextX - player.x;
+      const dz = nextZ - player.z;
+      const horizDist = Math.hypot(dx, dz);
+      const maxHorizStep = MAX_HORIZONTAL_SPEED * dtSec;
+      if (horizDist > maxHorizStep) {
+        const ratio = maxHorizStep / horizDist;
+        nextX = player.x + dx * ratio;
+        nextZ = player.z + dz * ratio;
+      }
+      const maxUpY = player.y + MAX_UPWARD_SPEED * dtSec;
+      if (nextY > maxUpY) {
+        nextY = maxUpY;
+      }
+    }
+
+    player.x = nextX;
+    player.y = nextY;
+    player.z = nextZ;
     const yaw = finite(message.yaw, -Math.PI * 4, Math.PI * 4);
     player.yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
     player.moving = message.moving === true;
@@ -594,14 +718,25 @@ export class HallGameRooms {
     if (connectedCount(room) < 2) {
       room.phase = 'waiting';
       room.startAt = 0;
+      this.ensureHost(room);
       this.broadcastRoster(room);
       return;
     }
+    // 仅纳入当前已连接 WS 的玩家，清掉只走了 HTTP 占位未连入的幽灵玩家
+    for (const player of [...room.players.values()]) {
+      if (!player.connected) {
+        room.players.delete(player.userId);
+        room.expected.delete(player.userId);
+      }
+    }
+    this.ensureHost(room);
+
     room.phase = 'playing';
     room.startedAt = now;
     room.endsAt = now + room.durationMs;
     room.matchId = `${room.id}-${now}`;
     room.resultRecorded = false;
+    room.lastResults = null;
     room.paintDelta = [];
     room.tileWarnDelta.clear();
     room.tileGoneDelta.clear();
@@ -620,7 +755,8 @@ export class HallGameRooms {
       player.freezeUntil = 0;
       player.frozenAt = null;
       player.cells = 0;
-      if (!player.connected) player.disconnectedAt = now;
+      player.lastStateAt = 0;
+      player.lastMoveAt = now;
     }
 
     let spawns: Record<string, { x: number; y: number; z: number; yaw: number }>;
@@ -718,8 +854,26 @@ export class HallGameRooms {
 
   private tick(): void {
     const now = Date.now();
-    for (const [id, room] of this.rooms) {
-      if (room.phase === 'countdown' && now >= room.startAt) {
+    for (const [id, room] of [...this.rooms]) {
+      if (room.phase === 'waiting') {
+        let removedGhost = false;
+        for (const player of [...room.players.values()]) {
+          if (!player.connected && now - player.joinedAt > WAITING_CONNECT_TIMEOUT) {
+            room.players.delete(player.userId);
+            room.expected.delete(player.userId);
+            removedGhost = true;
+          }
+        }
+        if (removedGhost) {
+          if (room.players.size === 0) {
+            this.rooms.delete(id);
+            this.log.info({ roomId: id }, '游戏房间回收');
+            continue;
+          }
+          this.ensureHost(room);
+          this.broadcastRoster(room);
+        }
+      } else if (room.phase === 'countdown' && now >= room.startAt) {
         this.beginGame(room);
       }
       if (room.phase === 'playing') {
@@ -727,6 +881,7 @@ export class HallGameRooms {
         if (room.phase === 'playing') this.broadcastSnapshot(room, now);
       } else if (room.phase === 'results' && room.resetAt > 0 && now >= room.resetAt) {
         this.resetRoom(room);
+        if (!this.rooms.has(id)) continue;
       }
 
       const online = connectedCount(room);
@@ -811,6 +966,7 @@ export class HallGameRooms {
       let collector: GamePlayer | null = null;
       for (const player of room.players.values()) {
         if (!player.alive || !player.connected) continue;
+        if (player.inventory.length >= 2) continue;
         if (player.y > 2.6) continue;
         if (Math.hypot(player.x - box.x, player.z - box.z) > 1.05) continue;
         collector = player;
@@ -818,10 +974,6 @@ export class HallGameRooms {
       }
       if (!collector) continue;
       room.boxes = room.boxes.filter((entry) => entry.id !== box.id);
-      if (collector.inventory.length >= 2) {
-        this.send(collector.socket, { type: 'notice', message: '道具栏已满，先按 Q 用掉一个' });
-        continue;
-      }
       const item = randomItem();
       collector.inventory.push(item);
       this.send(collector.socket, {
@@ -1035,6 +1187,14 @@ export class HallGameRooms {
       }
     }
 
+    room.lastResults = {
+      game: room.game,
+      winnerId,
+      items,
+      resetAt: room.resetAt,
+    };
+    this.ensureHost(room);
+
     this.broadcast(room, {
       type: 'results',
       game: room.game,
@@ -1054,6 +1214,7 @@ export class HallGameRooms {
     room.resetAt = 0;
     room.matchId = '';
     room.resultRecorded = false;
+    room.lastResults = null;
     room.paintDelta = [];
     room.tileWarnDelta.clear();
     room.tileGoneDelta.clear();
@@ -1075,8 +1236,18 @@ export class HallGameRooms {
       player.frozenAt = null;
       player.cells = 0;
     }
-    if (room.hostId === 0) {
-      room.hostId = [...room.players.values()].find((player) => player.connected)?.userId ?? 0;
+    if (room.players.size === 0) {
+      this.rooms.delete(room.id);
+      this.log.info({ roomId: room.id }, '游戏房间回收');
+      return;
+    }
+    if (!room.players.has(room.hostId)) {
+      const next =
+        [...room.players.values()].find((player) => player.connected) ??
+        room.players.values().next().value;
+      room.hostId = next?.userId ?? 0;
+    } else {
+      this.ensureHost(room);
     }
     this.broadcast(room, { type: 'reset' });
     this.broadcastRoster(room);

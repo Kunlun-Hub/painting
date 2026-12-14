@@ -147,6 +147,8 @@ export function createPlayer(app: pc.Application, lib: MaterialLibrary, blueprin
     const target = new pc.Vec3(pos[0], pos[1] + CAPSULE_HEIGHT / 2, pos[2]);
     if (player.rigidbody) {
       player.rigidbody.teleport(target, pc.Vec3.ZERO);
+      player.rigidbody.linearVelocity = pc.Vec3.ZERO;
+      player.rigidbody.angularVelocity = pc.Vec3.ZERO;
     } else {
       player.setPosition(target);
     }

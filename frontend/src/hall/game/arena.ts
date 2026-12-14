@@ -765,7 +765,10 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
     frozen = value;
     if (value) {
       frozenPosition = player.entity.getPosition().clone();
-      if (player.entity.rigidbody) player.entity.rigidbody.linearVelocity = pc.Vec3.ZERO;
+      if (player.entity.rigidbody) {
+        player.entity.rigidbody.linearVelocity = pc.Vec3.ZERO;
+        player.entity.rigidbody.angularVelocity = pc.Vec3.ZERO;
+      }
     } else {
       frozenPosition = null;
     }
@@ -779,7 +782,9 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
   // ---------- 指针锁 ----------
   const lockHandlers = new Set<(locked: boolean) => void>();
   const reqLock = (): void => {
-    if (document.pointerLockElement !== canvas) canvas.requestPointerLock();
+    if (document.pointerLockElement !== canvas) {
+      void Promise.resolve(canvas.requestPointerLock()).catch(() => {});
+    }
   };
   const isLocked = (): boolean => document.pointerLockElement === canvas;
   const onLockChange = (): void => {
@@ -793,6 +798,8 @@ export async function createArenaScene(options: ArenaOptions): Promise<ArenaScen
     elapsed += dt;
     if (frozen && frozenPosition && player.entity.rigidbody) {
       player.entity.rigidbody.teleport(frozenPosition, pc.Vec3.ZERO);
+      player.entity.rigidbody.linearVelocity = pc.Vec3.ZERO;
+      player.entity.rigidbody.angularVelocity = pc.Vec3.ZERO;
     }
     player.update(dt);
     post?.update(dt);
