@@ -3,14 +3,18 @@
  *
  * 运行时用它拼出 PlayCanvas 网格，导出脚本用同一份数据写 GLB，
  * 两边看到的东西因此完全一致。所有形状都以自身包围盒中心为原点。
+ * 支持按画质档位（high / medium / low）降低曲面细分以减少低配顶点开销。
  */
 import type { BlockDef, BlockPart, ColliderDef, ShapeKind, Vec3Tuple } from '../types';
+import type { MeshDetail } from '../engine/quality';
 
 export interface RawMesh {
   positions: number[];
   normals: number[];
   uvs: number[];
   indices: number[];
+  /** 可选逐顶点 RGBA（0–255），供合批后的多色小人部件使用 */
+  colors?: number[];
 }
 
 type Mat3 = [number, number, number, number, number, number, number, number, number];
@@ -53,8 +57,95 @@ export function mulMat3(a: Mat3, b: Mat3): Mat3 {
 }
 
 function applyMat3(m: Mat3, x: number, y: number, z: number): [number, number, number] {
-  return [m[0] * x + m[1] * y + m[2] * z, m[3] * x + m[4] * y + m[5] * z, m[6] * x + m[7] * y + m[8] * z];
+  return [
+    m[0] * x + m[1] * y + m[2] * z,
+    m[3] * x + m[4] * y + m[5] * z,
+    m[6] * x + m[7] * y + m[8] * z,
+  ];
 }
+
+/** 原地对 RawMesh 应用局部旋转与平移，方便合批 */
+export function transformRawMesh(
+  mesh: RawMesh,
+  pos: Vec3Tuple,
+  rot?: Vec3Tuple,
+): RawMesh {
+  const mat = rot ? eulerToMat3(rot[0], rot[1], rot[2]) : null;
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    const p = mat
+      ? applyMat3(mat, mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2])
+      : ([mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]] as [number, number, number]);
+    mesh.positions[i] = p[0] + pos[0];
+    mesh.positions[i + 1] = p[1] + pos[1];
+    mesh.positions[i + 2] = p[2] + pos[2];
+    if (mat) {
+      const n = applyMat3(mat, mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
+      mesh.normals[i] = n[0];
+      mesh.normals[i + 1] = n[1];
+      mesh.normals[i + 2] = n[2];
+    }
+  }
+  return mesh;
+}
+
+/** 给 RawMesh 填充统一顶点色（RGBA 0–255） */
+export function tintRawMesh(mesh: RawMesh, r: number, g: number, b: number, a = 255): RawMesh {
+  const count = mesh.positions.length / 3;
+  const colors = new Array<number>(count * 4);
+  for (let i = 0; i < count; i++) {
+    const o = i * 4;
+    colors[o] = r;
+    colors[o + 1] = g;
+    colors[o + 2] = b;
+    colors[o + 3] = a;
+  }
+  mesh.colors = colors;
+  return mesh;
+}
+
+interface DetailSubdivisions {
+  cylinder: number;
+  sphereLat: number;
+  sphereLon: number;
+  capsuleRings: number;
+  capsuleLon: number;
+  torusSegments: number;
+  torusSides: number;
+  roundBoxCap: number;
+}
+
+const SUBDIVISIONS: Record<MeshDetail, DetailSubdivisions> = {
+  high: {
+    cylinder: 24,
+    sphereLat: 14,
+    sphereLon: 24,
+    capsuleRings: 14,
+    capsuleLon: 20,
+    torusSegments: 32,
+    torusSides: 12,
+    roundBoxCap: 3,
+  },
+  medium: {
+    cylinder: 16,
+    sphereLat: 10,
+    sphereLon: 16,
+    capsuleRings: 10,
+    capsuleLon: 14,
+    torusSegments: 20,
+    torusSides: 10,
+    roundBoxCap: 2,
+  },
+  low: {
+    cylinder: 10,
+    sphereLat: 8,
+    sphereLon: 12,
+    capsuleRings: 6,
+    capsuleLon: 10,
+    torusSegments: 14,
+    torusSides: 8,
+    roundBoxCap: 1,
+  },
+};
 
 class MeshBuilder {
   positions: number[] = [];
@@ -124,10 +215,16 @@ function addCap(mb: MeshBuilder, radius: number, y: number, up: boolean, tile: n
   }
 }
 
-function addCylinder(mb: MeshBuilder, diameter: number, height: number, tile: number, topRadius: number): void {
+function addCylinder(
+  mb: MeshBuilder,
+  diameter: number,
+  height: number,
+  tile: number,
+  topRadius: number,
+  segments: number,
+): void {
   const r = diameter / 2;
   const hy = height / 2;
-  const segments = 24;
   const slope = (r - topRadius) / height;
   const inv = 1 / Math.sqrt(1 + slope * slope);
   const base = mb.positions.length / 3;
@@ -151,10 +248,8 @@ function addCylinder(mb: MeshBuilder, diameter: number, height: number, tile: nu
   if (topRadius > 0.001) addCap(mb, topRadius, hy, true, tile, segments);
 }
 
-function addSphere(mb: MeshBuilder, diameter: number, tile: number): void {
+function addSphere(mb: MeshBuilder, diameter: number, tile: number, lat: number, lon: number): void {
   const r = diameter / 2;
-  const lat = 14;
-  const lon = 24;
   const base = mb.positions.length / 3;
   for (let j = 0; j <= lat; j++) {
     const theta = (j / lat) * Math.PI;
@@ -187,17 +282,24 @@ function addSphere(mb: MeshBuilder, diameter: number, tile: number): void {
   }
 }
 
-function addCapsule(mb: MeshBuilder, diameter: number, height: number, tile: number): void {
+function addCapsule(
+  mb: MeshBuilder,
+  diameter: number,
+  height: number,
+  tile: number,
+  rings: number,
+  lon: number,
+): void {
   const r = diameter / 2;
   const hb = Math.max(0, height / 2 - r);
-  const rings = 14;
-  const lon = 20;
   const base = mb.positions.length / 3;
   const ringCount = rings + 2;
   for (let k = 0; k < ringCount; k++) {
     const upper = k <= rings / 2;
     const step = upper ? k : k - 1;
-    const theta = upper ? (step / (rings / 2)) * (Math.PI / 2) : Math.PI / 2 + (step / (rings / 2)) * (Math.PI / 2);
+    const theta = upper
+      ? (step / (rings / 2)) * (Math.PI / 2)
+      : Math.PI / 2 + (step / (rings / 2)) * (Math.PI / 2);
     const st = Math.sin(theta);
     const ct = Math.cos(theta);
     const y = ct * r + (upper ? hb : -hb);
@@ -220,11 +322,16 @@ function addCapsule(mb: MeshBuilder, diameter: number, height: number, tile: num
 }
 
 /** 圆环默认躺在 XZ 平面 */
-function addTorus(mb: MeshBuilder, ringDiameter: number, tubeDiameter: number, tile: number): void {
+function addTorus(
+  mb: MeshBuilder,
+  ringDiameter: number,
+  tubeDiameter: number,
+  tile: number,
+  segments: number,
+  sides: number,
+): void {
   const R = ringDiameter / 2;
   const r = tubeDiameter / 2;
-  const segments = 32;
-  const sides = 12;
   const base = mb.positions.length / 3;
   for (let i = 0; i <= segments; i++) {
     const phi = (i / segments) * Math.PI * 2;
@@ -257,26 +364,33 @@ function addTorus(mb: MeshBuilder, ringDiameter: number, tubeDiameter: number, t
   }
 }
 
-/** 单个形状的网格。tile 为贴图一次重复对应的米数 */
-export function shapeMesh(shape: ShapeKind, size: Vec3Tuple, tile: number): RawMesh {  const mb = new MeshBuilder();
+/** 单个形状的网格。tile 为贴图一次重复对应的米数；detail 可按画质降低曲面细分 */
+export function shapeMesh(
+  shape: ShapeKind,
+  size: Vec3Tuple,
+  tile: number,
+  detail: MeshDetail = 'high',
+): RawMesh {
+  const sub = SUBDIVISIONS[detail];
+  const mb = new MeshBuilder();
   switch (shape) {
     case 'box':
       addBox(mb, size, tile);
       break;
     case 'cylinder':
-      addCylinder(mb, size[0], size[1], tile, size[0] / 2);
+      addCylinder(mb, size[0], size[1], tile, size[0] / 2, sub.cylinder);
       break;
     case 'cone':
-      addCylinder(mb, size[0], size[1], tile, 0);
+      addCylinder(mb, size[0], size[1], tile, 0, sub.cylinder);
       break;
     case 'sphere':
-      addSphere(mb, size[0], tile);
+      addSphere(mb, size[0], tile, sub.sphereLat, sub.sphereLon);
       break;
     case 'capsule':
-      addCapsule(mb, size[0], size[1], tile);
+      addCapsule(mb, size[0], size[1], tile, sub.capsuleRings, sub.capsuleLon);
       break;
     case 'torus':
-      addTorus(mb, size[0], size[1], tile);
+      addTorus(mb, size[0], size[1], tile, sub.torusSegments, sub.torusSides);
       break;
   }
   return mb.build();
@@ -284,27 +398,30 @@ export function shapeMesh(shape: ShapeKind, size: Vec3Tuple, tile: number): RawM
 
 /**
  * 圆角长方体：size 是外包围盒尺寸，radius 是圆角半径。
- *
- * 每个面在圆角区域按角度等分取点，法线取「内缩盒子指向顶点」的方向，
- * 所以圆角处的高光是连续过渡的，不会像硬边盒子那样每个面一片死光。
- * UV 仍是按面投影，贴图平铺方式与普通盒子一致。
+ * detail 可按画质限制圆角细分。
  */
-export function roundBoxMesh(size: Vec3Tuple, radius: number, tile: number, segments = 3): RawMesh {
+export function roundBoxMesh(
+  size: Vec3Tuple,
+  radius: number,
+  tile: number,
+  segments = 3,
+  detail: MeshDetail = 'high',
+): RawMesh {
+  const seg = Math.max(1, Math.min(segments, SUBDIVISIONS[detail].roundBoxCap));
   const hx = size[0] / 2;
   const hy = size[1] / 2;
   const hz = size[2] / 2;
   const r = Math.max(0.0005, Math.min(radius, hx, hy, hz));
   const mb = new MeshBuilder();
 
-  // 每个轴上的取样坐标：两端是圆角区（按 45°→0° 等分），中间是平面区
   const axisCoords = (half: number): number[] => {
     const inner = half - r;
     const coords: number[] = [];
-    for (let i = 0; i <= segments; i++) {
-      coords.push(-inner - r * Math.tan((Math.PI / 4) * (1 - i / segments)));
+    for (let i = 0; i <= seg; i++) {
+      coords.push(-inner - r * Math.tan((Math.PI / 4) * (1 - i / seg)));
     }
-    for (let i = segments; i >= 0; i--) {
-      coords.push(inner + r * Math.tan((Math.PI / 4) * (1 - i / segments)));
+    for (let i = seg; i >= 0; i--) {
+      coords.push(inner + r * Math.tan((Math.PI / 4) * (1 - i / seg)));
     }
     return coords;
   };
@@ -330,7 +447,6 @@ export function roundBoxMesh(size: Vec3Tuple, radius: number, tile: number, segm
           f.n[1] * f.hn + f.u[1] * su + f.v[1] * sv,
           f.n[2] * f.hn + f.u[2] * su + f.v[2] * sv,
         ];
-        // 夹到内缩盒子上，再沿方向推到圆角半径处
         const core = [
           Math.max(-inner[0], Math.min(inner[0], p[0])),
           Math.max(-inner[1], Math.min(inner[1], p[1])),
@@ -377,24 +493,40 @@ export function roundBoxMesh(size: Vec3Tuple, radius: number, tile: number, segm
  * 朝 +Z 的矩形面片，UV 铺满 0–1（图片顶部在 +Y）。
  * 用于画心、铭牌这类整张贴图的面。
  */
-export function quadMesh(width: number, height: number): RawMesh {
+export function quadMesh(width: number, height: number, repeatU = 1, repeatV = 1): RawMesh {
   const hw = width / 2;
   const hh = height / 2;
   return {
     positions: [-hw, -hh, 0, hw, -hh, 0, hw, hh, 0, -hw, hh, 0],
     normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
-    uvs: [0, 1, 1, 1, 1, 0, 0, 0],
+    uvs: [0, repeatV, repeatU, repeatV, repeatU, 0, 0, 0],
     indices: [0, 1, 2, 0, 2, 3],
   };
 }
 
-export function mergeMeshes(meshes: RawMesh[]): RawMesh {  const out: RawMesh = { positions: [], normals: [], uvs: [], indices: [] };
+export function mergeMeshes(meshes: RawMesh[]): RawMesh {
+  const hasColors = meshes.some((m) => Boolean(m.colors));
+  const out: RawMesh = {
+    positions: [],
+    normals: [],
+    uvs: [],
+    indices: [],
+    ...(hasColors ? { colors: [] } : {}),
+  };
   for (const mesh of meshes) {
     const offset = out.positions.length / 3;
     for (const v of mesh.positions) out.positions.push(v);
     for (const v of mesh.normals) out.normals.push(v);
     for (const v of mesh.uvs) out.uvs.push(v);
     for (const i of mesh.indices) out.indices.push(i + offset);
+    if (hasColors && out.colors) {
+      if (mesh.colors) {
+        for (const c of mesh.colors) out.colors.push(c);
+      } else {
+        const count = mesh.positions.length / 3;
+        for (let k = 0; k < count; k++) out.colors.push(255, 255, 255, 255);
+      }
+    }
   }
   return out;
 }
@@ -403,36 +535,27 @@ export function mergeMeshes(meshes: RawMesh[]): RawMesh {  const out: RawMesh = 
 export function buildBlockMeshes(
   block: BlockDef,
   tileOf: (part: BlockPart) => number,
+  detail: MeshDetail = 'high',
 ): Array<{ role: BlockPart['role']; mesh: RawMesh }> {
   const groups = new Map<string, RawMesh[]>();
   for (const part of block.parts) {
-    const mesh = shapeMesh(part.shape, part.size, tileOf(part));
-    const rot = part.rot ? eulerToMat3(part.rot[0], part.rot[1], part.rot[2]) : null;
-    for (let i = 0; i < mesh.positions.length; i += 3) {
-      const p = rot
-        ? applyMat3(rot, mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2])
-        : ([mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]] as [number, number, number]);
-      mesh.positions[i] = p[0] + part.pos[0];
-      mesh.positions[i + 1] = p[1] + part.pos[1];
-      mesh.positions[i + 2] = p[2] + part.pos[2];
-      if (rot) {
-        const n = applyMat3(rot, mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
-        mesh.normals[i] = n[0];
-        mesh.normals[i + 1] = n[1];
-        mesh.normals[i + 2] = n[2];
-      }
-    }
+    const mesh = shapeMesh(part.shape, part.size, tileOf(part), detail);
+    transformRawMesh(mesh, part.pos, part.rot);
     const list = groups.get(part.role);
     if (list) list.push(mesh);
     else groups.set(part.role, [mesh]);
   }
-  return [...groups.entries()].map(([role, meshes]) => ({ role: role as BlockPart['role'], mesh: mergeMeshes(meshes) }));
+  return [...groups.entries()].map(([role, meshes]) => ({
+    role: role as BlockPart['role'],
+    mesh: mergeMeshes(meshes),
+  }));
 }
 
 /** 把一组积木摆放合并成「每个角色一个网格」的几何 + 世界坐标碰撞体 */
 export function buildSceneGeometry(
   placements: Array<{ block: BlockDef; pos: Vec3Tuple; rotY?: number }>,
   tileOf: (part: BlockPart) => number,
+  detail: MeshDetail = 'high',
 ): {
   groups: Array<{ role: BlockPart['role']; mesh: RawMesh }>;
   colliders: Array<{ def: ColliderDef; pos: Vec3Tuple; rot: Vec3Tuple }>;
@@ -442,7 +565,7 @@ export function buildSceneGeometry(
 
   for (const placement of placements) {
     const yaw = eulerToMat3(0, placement.rotY ?? 0, 0);
-    for (const { role, mesh } of buildBlockMeshes(placement.block, tileOf)) {
+    for (const { role, mesh } of buildBlockMeshes(placement.block, tileOf, detail)) {
       for (let i = 0; i < mesh.positions.length; i += 3) {
         const p = applyMat3(yaw, mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]);
         mesh.positions[i] = p[0] + placement.pos[0];
@@ -459,7 +582,6 @@ export function buildSceneGeometry(
     }
     for (const def of placement.block.colliders ?? []) {
       const p = applyMat3(yaw, def.pos[0], def.pos[1], def.pos[2]);
-      // 碰撞体只支持整体的绕 Y 旋转（倾斜的装饰部件不参与碰撞）
       colliders.push({
         def,
         pos: [p[0] + placement.pos[0], p[1] + placement.pos[1], p[2] + placement.pos[2]],

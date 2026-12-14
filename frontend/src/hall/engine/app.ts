@@ -1,23 +1,30 @@
 /**
- * 3D 展厅运行时：PlayCanvas 应用、Ammo 物理、环境光照、交互检测。
+ * 3D 展厅运行时：PlayCanvas 应用、纯 TS 轻量物理、环境光照、交互检测。
  *
  * 只在浏览器里跑；不依赖 Vue，方便路由层随意挂载/销毁。
  */
 import * as pc from 'playcanvas';
-import ammoGlueUrl from 'ammojs-typed/wasm?url';
-import ammoWasmUrl from 'ammojs-typed/ammo.wasm.wasm?url';
 import { quadMesh, shapeMesh } from '../kit/meshgen';
 import type { DoorDef, HallArtwork, HallBlueprint, ThemeKey, Vec3Tuple } from '../types';
 import { meshEntity, meshFromRaw } from './geometry';
 import { buildHall } from './hall';
 import { createDoorTexture, createHallTitleTexture } from './labels';
 import { hexColor, MaterialLibrary } from './materials';
-import { createPaintingRig, createPlaceholderTexture, type PaintingRig } from './paintings';
+import {
+  createPaintingRig,
+  createPlaceholderTexture,
+  PaintingUploadQueue,
+  type PaintingRig,
+} from './paintings';
+import { PhysicsWorld } from './physics';
 import { createPlayer, type PlayerRig } from './player';
 import { createPost } from './post';
 import {
   detectHallQuality,
+  downgradeQuality,
+  effectivePixelRatio,
   HALL_QUALITY_PROFILES,
+  type FpsCap,
   type HallQuality,
 } from './quality';
 import { createRemotePlayers, type RemotePlayerState } from './remotePlayers';
@@ -32,7 +39,8 @@ export type HallEvent =
   | { type: 'ready' }
   | { type: 'focus'; focus: HallFocus | null }
   | { type: 'activate'; focus: HallFocus }
-  | { type: 'pointerlock'; locked: boolean };
+  | { type: 'pointerlock'; locked: boolean }
+  | { type: 'quality'; quality: HallQuality; auto: boolean };
 
 export interface HallSigns {
   /** 两道门的牌子文字：[标题, 副标题] */
@@ -46,6 +54,10 @@ export interface HallSceneOptions {
   signs?: HallSigns;
   /** 画质档位；不传则按显卡自动匹配 */
   quality?: HallQuality;
+  /** 是否允许帧率过低时自动降档（未手动锁档时启用） */
+  autoQuality?: boolean;
+  /** 帧率上限（0 = 不限，30 = 30fps 省电模式） */
+  fpsCap?: FpsCap;
   /** 0–1，用于加载进度条 */
   onProgress?: (progress: number) => void;
 }
@@ -67,9 +79,14 @@ export interface HallScene {
   setArtworks(artworks: HallArtwork[]): void;
   /** 用服务端名单全量更新其他访客 */
   setRemotePlayers(players: RemotePlayerState[]): void;
-  /** 切换画质档位（像素比 / 后期 / 阴影 / 补光） */
+  /** 手动切换画质档位（会锁定画质关闭自动降档） */
   setQuality(quality: HallQuality): void;
   getQuality(): HallQuality;
+  /** 设置帧率上限（0 不限 / 30 省电） */
+  setFpsCap(cap: FpsCap): void;
+  getFpsCap(): FpsCap;
+  /** 通知是否打开了详情/邀请/小游戏浮层，用于空闲降频 */
+  setOverlayOpen(open: boolean): void;
   teleport(pos: Vec3Tuple, yaw: number): void;
   getState(): HallState;
   on(handler: (event: HallEvent) => void): () => void;
@@ -83,35 +100,10 @@ const DOOR_DEFAULT_SIGNS: Required<HallSigns> = {
   prev: ['上一页', '返回入口'],
 };
 
+const IDLE_RENDER_INTERVAL = 1 / 10;
+
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
-}
-
-/** 加载 Ammo 并挂到 window 上，让 PlayCanvas 的物理系统能接管 */
-export function loadAmmo(app: pc.Application): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: string): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) reject(new Error(error));
-      else resolve();
-    };
-    const timer = window.setTimeout(() => finish('物理引擎加载超时'), 20000);
-
-    pc.WasmModule.setConfig('Ammo', {
-      glueUrl: ammoGlueUrl,
-      wasmUrl: ammoWasmUrl,
-      errorHandler: (error) => finish(`物理引擎加载失败：${error}`),
-    });
-    pc.WasmModule.getInstance('Ammo', (instance: unknown) => {
-      (globalThis as unknown as { Ammo?: unknown }).Ammo = instance;
-      // engine-only 用法下引擎不会自己触发这个回调，需要手动通知物理系统
-      (app as unknown as { onLibrariesLoaded(): void }).onLibrariesLoaded();
-      finish();
-    });
-  });
 }
 
 /** 用一张程序化的等距柱状图烘出环境反射；展厅用暖金穹顶，竞技场用冷蓝夜空 */
@@ -139,7 +131,6 @@ export function buildEnvironment(
   }
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 512, 256);
-  // 几块更亮的光斑，让金属反射有层次
   ctx.globalAlpha = arena ? 0.24 : 0.35;
   const spots: Array<[number, number, number, string]> = arena
     ? [
@@ -217,7 +208,7 @@ function addBoard(
   const face = meshEntity(
     'board-face',
     meshFromRaw(app.graphicsDevice, quadMesh(options.width, options.height)),
-    lib.textured(texture, { emissiveMap: true, emissiveIntensity: 0.5, gloss: 0.2 }),
+    lib.textured(texture, { unlit: true, emissiveIntensity: 0.92 }),
     { castShadows: false, receiveShadows: false },
   );
   face.setLocalPosition(0, 0, 0.075);
@@ -228,7 +219,7 @@ function addBoard(
 }
 
 /** 门洞尽头的光廊：暖色渐变，比一块纯白面板有纵深感 */
-function createPortalTexture(device: pc.GraphicsDevice): pc.Texture {
+function createPortalTexture(device: pc.GraphicsDevice, anisotropy: number): pc.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 512;
@@ -260,7 +251,7 @@ function createPortalTexture(device: pc.GraphicsDevice): pc.Texture {
     magFilter: pc.FILTER_LINEAR,
     addressU: pc.ADDRESS_CLAMP_TO_EDGE,
     addressV: pc.ADDRESS_CLAMP_TO_EDGE,
-    anisotropy: 8,
+    anisotropy,
   });
   texture.setSource(canvas);
   return texture;
@@ -272,12 +263,11 @@ function addPortals(
   lib: MaterialLibrary,
   blueprint: HallBlueprint,
 ): void {
-  const portalTexture = createPortalTexture(app.graphicsDevice);
+  const portalTexture = createPortalTexture(app.graphicsDevice, lib.getAnisotropy());
   lib.own(portalTexture);
   const portalMaterial = lib.textured(portalTexture, {
-    emissiveMap: true,
-    emissiveIntensity: 0.8,
-    gloss: 0.08,
+    unlit: true,
+    emissiveIntensity: 0.9,
   });
 
   for (const door of blueprint.doors) {
@@ -291,7 +281,6 @@ function addPortals(
       portalMaterial,
       { castShadows: false, receiveShadows: false },
     );
-    // 门洞背板前表面位于 -0.27，光廊要再往前一点，避免共面 z-fighting 把渐变切成条纹
     quad.setLocalPosition(0, door.height / 2, -0.235);
     root.addChild(quad);
 
@@ -319,11 +308,12 @@ function addSignage(
   const device = app.graphicsDevice;
   const [w, h, d] = blueprint.size;
   const theme = blueprint.theme;
+  const anisotropy = lib.getAnisotropy();
 
-  const titleTexture = createHallTitleTexture(device, blueprint.title, blueprint.subtitle);
-  lib.own(titleTexture);
-  // 个人展厅较小，标题牌会与页面标题在视觉上打架，改用页面标题即可
+  // 仅在非私人展厅创建 HallTitleTexture，避免私人展厅白生成一张 1280×320 贴图
   if (blueprint.key !== 'personal') {
+    const titleTexture = createHallTitleTexture(device, blueprint.title, blueprint.subtitle, anisotropy);
+    lib.own(titleTexture);
     const titleWidth = Math.min(7.4, w * 0.3);
     addBoard(app, lib, theme, titleTexture, {
       width: titleWidth,
@@ -335,9 +325,13 @@ function addSignage(
 
   for (const door of blueprint.doors) {
     const pair = door.kind === 'next' ? signs.next : signs.prev;
-    const texture = createDoorTexture(device, pair[0], pair[1]);
+    const texture = createDoorTexture(device, pair[0], pair[1], anisotropy);
     lib.own(texture);
-    const normal = new pc.Vec3(Math.sin((door.rotY * Math.PI) / 180), 0, Math.cos((door.rotY * Math.PI) / 180));
+    const normal = new pc.Vec3(
+      Math.sin((door.rotY * Math.PI) / 180),
+      0,
+      Math.cos((door.rotY * Math.PI) / 180),
+    );
     const width = Math.min(3.2, door.width + 0.4);
     addBoard(app, lib, theme, texture, {
       width,
@@ -356,31 +350,54 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   const { canvas, blueprint } = options;
   const report = options.onProgress ?? (() => {});
   let quality = options.quality ?? detectHallQuality();
-  report(0.02);
+  let fpsCap: FpsCap = options.fpsCap ?? 0;
+  const autoQuality = options.autoQuality ?? true;
+  report(0.05);
+
+  const initialProfile = HALL_QUALITY_PROFILES[quality];
+  const postOff = new URLSearchParams(window.location.search).get('post') === 'off';
+  // low 档或启用了 CameraFrame（postTier < 3 且未 ?post=off）时关闭主画布原生 MSAA，消除重复多重采样开销
+  const useNativeAntialias = quality !== 'low' && (postOff || initialProfile.postTier >= 3);
 
   const app = new pc.Application(canvas, {
     graphicsDeviceOptions: {
-      antialias: true,
+      antialias: useNativeAntialias,
       alpha: false,
       powerPreference: 'high-performance',
     },
   });
   app.setCanvasFillMode(pc.FILLMODE_NONE);
   const device = app.graphicsDevice;
-  device.maxPixelRatio = HALL_QUALITY_PROFILES[quality].pixelRatio;
-  // 场景销毁后主动归还 WebGL 上下文，避免反复进出耗光浏览器的上下文配额
+  device.maxPixelRatio = effectivePixelRatio(quality);
   const rawGl = (device as unknown as { gl?: WebGLRenderingContext | null }).gl;
 
-  await loadAmmo(app);
-  report(0.32);
+  const lib = new MaterialLibrary(app, quality);
+  const physics = new PhysicsWorld();
+
+  // envAtlas：low 档跳过昂贵的 256/512 采样烘焙；切到 medium/high 时再惰性生成并纳入 lib.own() 释放
+  let envAtlas: pc.Texture | null = null;
+  const syncEnvironment = (next: HallQuality): void => {
+    if (next === 'low') {
+      app.scene.envAtlas = null;
+      return;
+    }
+    if (!envAtlas) {
+      envAtlas = buildEnvironment(app, 'hall');
+      lib.own(envAtlas);
+    } else {
+      app.scene.envAtlas = envAtlas;
+    }
+  };
+  syncEnvironment(quality);
+  report(0.28);
   await nextFrame();
 
-  buildEnvironment(app);
-  report(0.48);
-
   app.scene.exposure = 1.1;
-  app.scene.ambientLight = scaledColor(blueprint.ambient, blueprint.ambientIntensity);
-  app.scene.clusteredLightingEnabled = true;
+  app.scene.ambientLight = scaledColor(
+    blueprint.ambient,
+    blueprint.ambientIntensity * initialProfile.ambientBoost,
+  );
+  app.scene.clusteredLightingEnabled = quality !== 'low';
   if (blueprint.fog) {
     app.scene.fog.type = pc.FOG_LINEAR;
     app.scene.fog.color = hexColor(blueprint.fog.color);
@@ -388,60 +405,46 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     app.scene.fog.end = blueprint.fog.end;
   }
 
-  const lib = new MaterialLibrary(app);
-  const hall = buildHall(app, lib, blueprint);
+  const hall = buildHall(app, lib, blueprint, physics);
   const rings = createGameRings(app, lib, blueprint);
-  report(0.62);
+  report(0.54);
   await nextFrame();
 
   addPortals(app, lib, blueprint);
   addSignage(app, lib, blueprint, { ...DOOR_DEFAULT_SIGNS, ...options.signs });
 
-  const player = createPlayer(app, lib, blueprint);
-  const profile = HALL_QUALITY_PROFILES[quality];
-  const post = createPost(app, player.camera, 'hall', {
-    tier: profile.postTier,
-    pixelRatio: profile.pixelRatio,
-    auto: false,
-  });
+  const player = createPlayer(app, lib, blueprint, physics);
   const remotes = createRemotePlayers(app, lib);
-  const placeholder = createPlaceholderTexture(device);
+  const uploadQueue = new PaintingUploadQueue();
+
+  let shadowBakeScheduled = false;
+  const requestShadowBake = (): void => {
+    if (!hall.hasNativeDirectional) return;
+    if (!HALL_QUALITY_PROFILES[quality].shadows) return;
+    shadowBakeScheduled = true;
+  };
+  const flushShadowBake = (): void => {
+    if (!shadowBakeScheduled) return;
+    shadowBakeScheduled = false;
+    if (hall.mainLight.castShadows) {
+      hall.mainLight.shadowUpdateMode = pc.SHADOWUPDATE_THISFRAME;
+    }
+  };
+
+  const placeholder = createPlaceholderTexture(device, lib.getAnisotropy());
   lib.own(placeholder);
   const paintings: PaintingRig[] = blueprint.slots.map((slot, index) =>
     createPaintingRig(app, lib, slot, index, {
       theme: blueprint.theme,
       placeholder,
-      accentLights: profile.accentLights,
+      quality,
+      accentLights: initialProfile.accentLights,
+      uploadQueue,
+      onLayoutChange: requestShadowBake,
     }),
   );
   report(0.78);
   await nextFrame();
-
-  // 画质档位：阴影、补光与后期一起调，切换时无需重建场景
-  const applyQuality = (next: HallQuality): void => {
-    quality = next;
-    const settings = HALL_QUALITY_PROFILES[next];
-    for (const rig of paintings) rig.setAccentLights(settings.accentLights);
-    app.root.forEach((entity) => {
-      const light = (entity as pc.Entity).light;
-      if (!light) return;
-      if (entity.name === 'painting-light' || entity.name === 'ring-light') {
-        light.enabled = settings.accentLights;
-        return;
-      }
-      if (entity.name === 'light-directional') {
-        light.castShadows = settings.shadows;
-        if (settings.shadows) light.shadowResolution = settings.shadowResolution;
-      }
-    });
-    if (post) {
-      post.setTier(settings.postTier, settings.pixelRatio);
-    } else {
-      device.maxPixelRatio = settings.pixelRatio;
-      app.resizeCanvas();
-    }
-  };
-  applyQuality(quality);
 
   const handlers = new Set<(event: HallEvent) => void>();
   const emit = (event: HallEvent): void => {
@@ -449,9 +452,94 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   };
 
   let destroyed = false;
+  let forceRenderOnce = true;
+
+  // 后期与自动降档：先声明 applyQuality 引用，再交给 createPost 回调
+  let applyQualityImpl: (next: HallQuality, fromAuto: boolean) => void = () => {};
+
+  const post = createPost(app, player.camera, 'hall', {
+    tier: initialProfile.postTier,
+    pixelRatio: effectivePixelRatio(quality),
+    auto: autoQuality,
+    fpsCap,
+    drs: true,
+    onDowngrade: () => {
+      const next = downgradeQuality(quality);
+      if (next) applyQualityImpl(next, true);
+    },
+  });
+
+  const applyQuality = (next: HallQuality, fromAuto = false): void => {
+    quality = next;
+    const settings = HALL_QUALITY_PROFILES[next];
+    const isLow = next === 'low';
+    const targetRatio = effectivePixelRatio(next);
+
+    syncEnvironment(next);
+    lib.setQuality(next);
+    remotes.setQuality(next);
+
+    app.scene.clusteredLightingEnabled = !isLow;
+    app.scene.ambientLight = scaledColor(
+      blueprint.ambient,
+      blueprint.ambientIntensity * settings.ambientBoost,
+    );
+
+    for (const rig of paintings) rig.setQuality(next);
+
+    app.root.forEach((entity) => {
+      const light = (entity as pc.Entity).light;
+      if (!light) return;
+      const name = entity.name;
+      if (
+        name === 'painting-light' ||
+        name === 'ring-light' ||
+        name === 'door-spill'
+      ) {
+        light.enabled = !isLow && settings.accentLights;
+        return;
+      }
+      if (name === 'light-omni' || name === 'light-spot') {
+        light.enabled = !isLow;
+        return;
+      }
+      if (name === 'light-directional-fallback') {
+        light.enabled = isLow;
+        return;
+      }
+      if (name === 'light-directional') {
+        light.enabled = true;
+        const enableShadow = !isLow && settings.shadows && hall.hasNativeDirectional;
+        light.castShadows = enableShadow;
+        if (enableShadow) {
+          light.shadowResolution = settings.shadowResolution;
+          light.shadowUpdateMode = pc.SHADOWUPDATE_THISFRAME;
+        }
+      }
+    });
+
+    if (post) {
+      post.setTier(settings.postTier, targetRatio);
+    } else {
+      device.maxPixelRatio = targetRatio;
+      app.resizeCanvas();
+    }
+    requestShadowBake();
+    forceRenderOnce = true;
+    if (fromAuto) {
+      emit({ type: 'quality', quality: next, auto: true });
+    }
+  };
+  applyQualityImpl = applyQuality;
+  applyQuality(quality, false);
+
   let focus: HallFocus | null = null;
   let cooldown = 0;
   let locked = false;
+  let overlayOpen = false;
+  let hidden = document.hidden;
+  let skipNextDt = false;
+  let frameAccum = 0;
 
   const isLocked = (): boolean => document.pointerLockElement === canvas;
 
@@ -478,6 +566,7 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     emit({ type: 'focus', focus });
   };
 
+  const toVec = new pc.Vec3();
   const updateFocus = (): void => {
     if (!isLocked()) {
       setFocus(null);
@@ -486,20 +575,21 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     const cameraPos = player.camera.getPosition();
     const forward = player.camera.forward;
     const scorePoint = (point: pc.Vec3): number | null => {
-      const to = new pc.Vec3().sub2(point, cameraPos);
-      const distance = to.length();
+      toVec.sub2(point, cameraPos);
+      const distance = toVec.length();
       if (distance < 0.001) return null;
-      to.mulScalar(1 / distance);
-      const dot = forward.dot(to);
+      toVec.mulScalar(1 / distance);
+      const dot = forward.dot(toVec);
       if (dot < 0.45) return null;
       return distance * (1.45 - dot);
     };
 
     const candidates: Array<{ score: number; focus: HallFocus }> = [];
+    const playerPos = player.entity.getPosition();
     for (const rig of paintings) {
       const entry = rig.artwork;
       if (!entry) continue;
-      if (rig.root.getPosition().distance(player.entity.getPosition()) > 9) continue;
+      if (rig.root.getPosition().distance(playerPos) > 9) continue;
       const score = scorePoint(rig.root.getPosition());
       if (score !== null) candidates.push({ score, focus: { kind: 'artwork', artwork: entry } });
     }
@@ -508,8 +598,6 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
         candidates.push({ score, focus: { kind: 'door', door } });
       });
     }
-    // 站进光圈即可互动，不要求视线正对
-    const playerPos = player.entity.getPosition();
     for (const spot of hallRingSpots(blueprint)) {
       if (playerPos.y > 3) continue;
       if (Math.hypot(playerPos.x - spot.x, playerPos.z - spot.z) > 2.1) continue;
@@ -540,18 +628,77 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
   const onPointerLockChange = (): void => {
     locked = isLocked();
     if (!locked) setFocus(null);
+    forceRenderOnce = true;
+    post?.resetMetrics();
     emit({ type: 'pointerlock', locked });
   };
   document.addEventListener('pointerlockchange', onPointerLockChange);
 
-  const onUpdate = (dt: number): void => {
+  const onVisibilityChange = (): void => {
+    hidden = document.hidden;
+    if (hidden) {
+      app.autoRender = false;
+      frameAccum = 0;
+    } else {
+      skipNextDt = true;
+      frameAccum = 0;
+      forceRenderOnce = true;
+      post?.resetMetrics();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  const onUpdate = (rawDt: number): void => {
     if (destroyed) return;
-    if (cooldown > 0) cooldown = Math.max(0, cooldown - dt);
-    player.update(dt);
-    post?.update(dt);
-    remotes.update(dt, player.camera);
-    for (const ring of rings) ring.update(dt, player.camera);
+    if (hidden) {
+      app.autoRender = false;
+      return;
+    }
+    if (skipNextDt) {
+      skipNextDt = false;
+      app.autoRender = false;
+      app.renderNextFrame = true;
+      return;
+    }
+
+    const dt = Math.min(rawDt, 0.1);
+    const isIdlePaused =
+      (!locked || overlayOpen) && !remotes.hasActiveMotion() && uploadQueue.pending === 0;
+    const targetInterval = isIdlePaused
+      ? IDLE_RENDER_INTERVAL
+      : fpsCap === 30
+        ? 1 / 30
+        : 0;
+
+    let stepDt = dt;
+    if (targetInterval > 0) {
+      app.autoRender = false;
+      frameAccum += dt;
+      if (!forceRenderOnce && frameAccum < targetInterval - 0.002) {
+        return;
+      }
+      stepDt = Math.min(frameAccum || dt, 0.1);
+      frameAccum = 0;
+      forceRenderOnce = false;
+      app.renderNextFrame = true;
+    } else {
+      app.autoRender = true;
+      frameAccum = 0;
+      forceRenderOnce = false;
+    }
+
+    // 错峰上传画作纹理（每帧最多 2 幅）
+    uploadQueue.flush(2);
+
+    if (cooldown > 0) cooldown = Math.max(0, cooldown - stepDt);
+    player.update(stepDt);
+    if (!isIdlePaused) {
+      post?.update(stepDt);
+    }
+    remotes.update(stepDt, player.camera);
+    for (const ring of rings) ring.update(stepDt, player.camera);
     updateFocus();
+    flushShadowBake();
   };
   app.on('update', onUpdate);
 
@@ -559,6 +706,7 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     const rect = canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       device.resizeCanvas(rect.width, rect.height);
+      forceRenderOnce = true;
     }
   };
   const resizeObserver = new ResizeObserver(resize);
@@ -576,9 +724,11 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     if (destroyed) return;
     destroyed = true;
     handlers.clear();
+    uploadQueue.clear();
     window.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('resize', resize);
     document.removeEventListener('pointerlockchange', onPointerLockChange);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     resizeObserver.disconnect();
     app.off('update', onUpdate);
     if (document.pointerLockElement === canvas) document.exitPointerLock();
@@ -588,15 +738,16 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
     remotes.destroy();
     player.destroy();
     hall.root.destroy();
+    app.scene.envAtlas = null;
     lib.destroy();
     app.destroy();
-    // PlayCanvas 的 destroy 不释放 WebGL 上下文，长期来回切场景会把配额耗尽
     rawGl?.getExtension('WEBGL_lose_context')?.loseContext();
   };
 
   const scene: HallScene = {
     blueprint,
     setArtworks(artworks: HallArtwork[]): void {
+      uploadQueue.clear();
       const list = artworks.map((entry) => ({ ...entry }));
       const accentLights = HALL_QUALITY_PROFILES[quality].accentLights;
       paintings.forEach((rig, index) => {
@@ -604,37 +755,53 @@ export async function createHallScene(options: HallSceneOptions): Promise<HallSc
         rig.setArtwork(list[index] ?? null);
       });
       setFocus(null);
+      requestShadowBake();
+      forceRenderOnce = true;
     },
     setRemotePlayers(players: RemotePlayerState[]): void {
       remotes.apply(players);
     },
     setQuality(next: HallQuality): void {
-      if (!destroyed) applyQuality(next);
+      if (destroyed) return;
+      post?.setAuto(false);
+      applyQuality(next, false);
     },
     getQuality(): HallQuality {
       return quality;
+    },
+    setFpsCap(cap: FpsCap): void {
+      if (destroyed) return;
+      fpsCap = cap;
+      frameAccum = 0;
+      post?.setFpsCap(cap);
+      forceRenderOnce = true;
+    },
+    getFpsCap(): FpsCap {
+      return fpsCap;
+    },
+    setOverlayOpen(open: boolean): void {
+      overlayOpen = open;
+      forceRenderOnce = true;
     },
     teleport(pos: Vec3Tuple, yaw: number): void {
       player.teleport(pos, yaw);
       cooldown = 1.4;
       setFocus(null);
+      forceRenderOnce = true;
     },
     getState(): HallState {
       const p = player.entity.getPosition();
       const c = player.camera.getPosition();
-      const velocity = player.entity.rigidbody?.linearVelocity;
-      const speed = velocity ? Math.hypot(velocity.x, velocity.z) : 0;
-      // 模型正面是局部 +Z；欧拉角在 180° 附近会分解成 (180,0,180)，
-      // 直接用朝向向量算 yaw 才稳定。
+      const motion = player.getMotion();
       const front = new pc.Vec3(0, 0, 1);
       player.model.getRotation().transformVector(front, front);
       return {
         position: [p.x, p.y, p.z],
         camera: [c.x, c.y, c.z],
         yaw: Math.atan2(front.x, front.z),
-        speed,
-        moving: speed > 0.4,
-        airborne: velocity ? velocity.y < -0.8 || velocity.y > 0.6 : false,
+        speed: motion.speed,
+        moving: motion.speed > 0.4,
+        airborne: motion.airborne,
         locked: isLocked(),
         focus,
       };
@@ -668,10 +835,14 @@ function scoredDoor(
   scorePoint: (point: pc.Vec3) => number | null,
   accept: (score: number) => void,
 ): void {
-  const normal = new pc.Vec3(Math.sin((door.rotY * Math.PI) / 180), 0, Math.cos((door.rotY * Math.PI) / 180));
+  const normal = new pc.Vec3(
+    Math.sin((door.rotY * Math.PI) / 180),
+    0,
+    Math.cos((door.rotY * Math.PI) / 180),
+  );
   const playerPos = player.entity.getPosition();
   const rel = new pc.Vec3().sub2(playerPos, new pc.Vec3(door.pos[0], playerPos.y, door.pos[2]));
-  if (rel.dot(normal) < 0.3) return; // 只在门洞正面才交互
+  if (rel.dot(normal) < 0.3) return;
   if (rel.length() > 6.5) return;
   const point = new pc.Vec3(door.pos[0], door.height * 0.55, door.pos[2]);
   const score = scorePoint(point);

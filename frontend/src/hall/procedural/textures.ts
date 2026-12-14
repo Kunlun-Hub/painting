@@ -7,6 +7,10 @@
  *
  * 噪声的最高频晶格保持在 4 像素以上，避免出现逐像素的「电视雪花」，
  * 尤其是在开了法线贴图之后会被射灯放大成闪烁的噪点。
+ *
+ * 浏览器运行时默认通过 Web Worker 异步生成并 Transferable 回传，
+ * 首帧先以轻量代表色渲染，彻底消除首次进场 1–3 秒主线程卡死；
+ * Worker 不可用或出错时无缝回退同步生成。
  */
 import { clamp01, hash2, makeFbm, smoothstep } from './noise';
 
@@ -75,10 +79,6 @@ type MarbleSampler = (u: number, v: number) => MarbleSample;
 
 /**
  * 大理石纹理采样器。
- *
- * 脉纹用「正弦相位 + 湍流扭曲」生成：相位里带一个线性项，方向取整数向量，
- * 这样等相位线大体沿一个方向延伸、被湍流推得蜿蜒扭曲，而不是噪声等值线那种
- * 一团一团的闭合斑块。三族脉纹以不同方向、粗细叠加，交汇处看起来像分叉。
  */
 function makeMarbleSampler(opts: { seed: number; scale: number; width: number }): MarbleSampler {
   const { seed } = opts;
@@ -93,7 +93,6 @@ function makeMarbleSampler(opts: { seed: number; scale: number; width: number })
     { dirU: -2, dirV: 1, bands: bands + 1, warp: 3, k: 0.5, turb: makeFbm(seed + 23, 4, 4, 4, 0.55) },
     { dirU: 3, dirV: 1, bands: bands + 2, warp: 1.6, k: 0.28, turb: makeFbm(seed + 29, 5, 5, 3, 0.55) },
   ];
-  // cos 尖峰的半高宽（弧度）≈ 1.665 / √sharpness，反推出每族脉纹的锐度
   const sharpness = families.map((family, index) => {
     const gradient = TAU * family.bands * Math.hypot(family.dirU, family.dirV);
     const halfPhase = halfWidth * (index === 0 ? 1 : 0.7) * gradient;
@@ -115,7 +114,6 @@ function makeMarbleSampler(opts: { seed: number; scale: number; width: number })
       const peak = 0.5 + 0.5 * Math.cos(phase);
       const mask = i === 0 ? maskPrimary : maskSecondary;
       k += Math.pow(peak, sharpness[i]) * mask * family.k;
-      // 主脉两侧一圈淡淡的晕，让脉纹像是嵌在石头里
       if (i === 0) k += Math.pow(peak, 10) * mask * 0.16;
     }
     return { t, k: clamp01(k), f };
@@ -189,7 +187,6 @@ export function checkerTiles(opts: {
     const edge = Math.min(fu, 1 - fu, fv, 1 - fv);
     const joint = 1 - smoothstep(gw, gw * 2.2, edge);
     const bevel = smoothstep(gw, gw * 3.5, edge);
-    // 每块砖从大理石上取不同位置；砖缝正好盖住接缝
     const isDark = (tx + ty) % 2 === 1;
     const pal = isDark ? palettes[1] : palettes[0];
     const ox = hash2(tx, ty, opts.seed);
@@ -198,7 +195,6 @@ export function checkerTiles(opts: {
     for (let i = 0; i < 3; i++) {
       const c = lerp(pal.base[i], pal.shade[i], s.t);
       const withVein = lerp(c, pal.vein[i], s.k * 0.5);
-      // 砖面比砖缝边缘略亮，像是磨过的石面
       out[i] = lerp(withVein * (0.9 + 0.1 * bevel), grout[i], joint);
     }
     return bevel * (1 - s.k * 0.12);
@@ -244,7 +240,6 @@ export function stoneBlocks(opts: {
     const f = fine(u + tint * 0.5, v + warmth * 0.5);
     const t = clamp01(l * 0.72 + f * 0.28);
     const gain = (0.86 + tint * 0.24) * occlusion;
-    // 贴图 v 向上：每块石头的上沿受光、下沿背光
     const lit = 1 + (fv - 0.5) * 0.1;
     const warm = [1 + warmth * 0.09, 1, 1 - warmth * 0.09];
     for (let i = 0; i < 3; i++) {
@@ -288,7 +283,6 @@ export function planks(opts: {
   const base = hexToRgb(opts.base);
   const shade = hexToRgb(opts.shade);
   const seam = hexToRgb(opts.seam);
-  // 木纹沿 v 方向延伸：u 方向频率高，v 方向频率低
   const grain = makeFbm(opts.seed + 41, 36, 2, 3, 0.6);
   const fine = makeFbm(opts.seed + 59, 72, 4, 2);
   const tone = makeFbm(opts.seed + 67, 3, 3, 3);
@@ -387,57 +381,260 @@ export function heightToNormal(height: Float32Array, size: number, strength: num
   return out;
 }
 
-/** 贴图配方表：key → 生成函数 */
-export const TEXTURE_RECIPES: Record<string, () => TextureData> = {
-  'marble-cream': () =>
-    marble({ seed: 101, base: '#ece4d2', shade: '#d9cdb5', vein: '#a08f76', veinStrength: 0.6 }),
-  'marble-dark': () =>
-    marble({ seed: 202, base: '#2f3a36', shade: '#1d2523', vein: '#b9b39a', veinStrength: 0.55, veinScale: 4 }),
-  'marble-checker': () =>
+function capSize(defaultSize: number, maxSize?: number): number {
+  return maxSize ? Math.min(defaultSize, maxSize) : defaultSize;
+}
+
+/** 贴图配方表：key → 生成函数（支持 maxSize 按画质降分辨率） */
+export const TEXTURE_RECIPES: Record<string, (maxSize?: number) => TextureData> = {
+  'marble-cream': (maxSize) =>
+    marble({ size: capSize(512, maxSize), seed: 101, base: '#ece4d2', shade: '#d9cdb5', vein: '#a08f76', veinStrength: 0.6 }),
+  'marble-dark': (maxSize) =>
+    marble({ size: capSize(512, maxSize), seed: 202, base: '#2f3a36', shade: '#1d2523', vein: '#b9b39a', veinStrength: 0.55, veinScale: 4 }),
+  'marble-checker': (maxSize) =>
     checkerTiles({
+      size: capSize(512, maxSize),
       seed: 303,
       tiles: 2,
       light: { base: '#e9e0cc', shade: '#d2c5a9', vein: '#9a8a70' },
       dark: { base: '#33403b', shade: '#1f2926', vein: '#a7a48f' },
       grout: '#3a342c',
     }),
-  'stone-warm': () =>
-    stoneBlocks({ seed: 404, base: '#b8a88c', shade: '#8f7f66', joint: '#4d4235' }),
-  'stone-gray': () =>
-    stoneBlocks({ seed: 505, base: '#9a9a98', shade: '#75756f', joint: '#3d3d3a', rows: 4, cols: 2 }),
-  'plaster-white': () => plaster({ seed: 606, base: '#e6e0d4', shade: '#cfc8b8' }),
-  'plaster-teal': () => plaster({ seed: 707, base: '#2c4a47', shade: '#1f3836' }),
-  'plaster-wine': () => plaster({ seed: 808, base: '#5a2630', shade: '#3f1a22' }),
-  'wood-dark': () =>
-    planks({ seed: 909, count: 4, base: '#5a3a26', shade: '#3a2416', seam: '#1c110a' }),
-  'wood-oak': () =>
-    planks({ seed: 1010, count: 5, base: '#b08552', shade: '#8a6238', seam: '#4a3219' }),
-  'gold-brushed': () => brushed({ seed: 1111, base: '#d9ae5c', shade: '#b98a3a' }),
-  bronze: () => brushed({ seed: 1212, base: '#8a5a36', shade: '#5e3a22' }),
-  'metal-dark': () => brushed({ seed: 1313, base: '#3a3a40', shade: '#232327' }),
-  'carpet-red': () =>
-    fabric({ seed: 1414, base: '#7a1f26', shade: '#55131a', pattern: '#c9a45c', patternStrength: 0.3 }),
-  'carpet-teal': () =>
-    fabric({ seed: 1515, base: '#24473f', shade: '#17302a', pattern: '#c9a45c', patternStrength: 0.28 }),
+  'stone-warm': (maxSize) =>
+    stoneBlocks({ size: capSize(512, maxSize), seed: 404, base: '#b8a88c', shade: '#8f7f66', joint: '#4d4235' }),
+  'stone-gray': (maxSize) =>
+    stoneBlocks({ size: capSize(512, maxSize), seed: 505, base: '#9a9a98', shade: '#75756f', joint: '#3d3d3a', rows: 4, cols: 2 }),
+  'plaster-white': (maxSize) =>
+    plaster({ size: capSize(512, maxSize), seed: 606, base: '#e6e0d4', shade: '#cfc8b8' }),
+  'plaster-teal': (maxSize) =>
+    plaster({ size: capSize(512, maxSize), seed: 707, base: '#2c4a47', shade: '#1f3836' }),
+  'plaster-wine': (maxSize) =>
+    plaster({ size: capSize(512, maxSize), seed: 808, base: '#5a2630', shade: '#3f1a22' }),
+  'wood-dark': (maxSize) =>
+    planks({ size: capSize(512, maxSize), seed: 909, count: 4, base: '#5a3a26', shade: '#3a2416', seam: '#1c110a' }),
+  'wood-oak': (maxSize) =>
+    planks({ size: capSize(512, maxSize), seed: 1010, count: 5, base: '#b08552', shade: '#8a6238', seam: '#4a3219' }),
+  'gold-brushed': (maxSize) =>
+    brushed({ size: capSize(256, maxSize), seed: 1111, base: '#d9ae5c', shade: '#b98a3a' }),
+  bronze: (maxSize) =>
+    brushed({ size: capSize(256, maxSize), seed: 1212, base: '#8a5a36', shade: '#5e3a22' }),
+  'metal-dark': (maxSize) =>
+    brushed({ size: capSize(256, maxSize), seed: 1313, base: '#3a3a40', shade: '#232327' }),
+  'carpet-red': (maxSize) =>
+    fabric({ size: capSize(256, maxSize), seed: 1414, base: '#7a1f26', shade: '#55131a', pattern: '#c9a45c', patternStrength: 0.3 }),
+  'carpet-teal': (maxSize) =>
+    fabric({ size: capSize(256, maxSize), seed: 1515, base: '#24473f', shade: '#17302a', pattern: '#c9a45c', patternStrength: 0.28 }),
+};
+
+/** 首帧轻量占位底色：Worker 异步生成程序化贴图前先呈现和谐的建筑主色 */
+export const TEXTURE_PLACEHOLDER_COLORS: Record<string, string> = {
+  'marble-cream': '#e2d8c3',
+  'marble-dark': '#26302d',
+  'marble-checker': '#8d8777',
+  'stone-warm': '#a39379',
+  'stone-gray': '#888884',
+  'plaster-white': '#dcd5c7',
+  'plaster-teal': '#26413e',
+  'plaster-wine': '#4d2029',
+  'wood-dark': '#4a2f1e',
+  'wood-oak': '#9d7445',
+  'gold-brushed': '#c99c4b',
+  bronze: '#744a2c',
+  'metal-dark': '#2f2f34',
+  'carpet-red': '#681920',
+  'carpet-teal': '#1d3b34',
 };
 
 export type TextureKey = keyof typeof TEXTURE_RECIPES;
 
 const NORMAL_STRENGTH = 6;
-/** 模块级原始像素缓存：同一配方只算一次颜色与法线，各 WebGL 上下文分别上传为独立 GPU 贴图 */
-const texturePixelCache = new Map<string, CachedTexturePixels>();
 
-export function getProceduralTexturePixels(key: string): CachedTexturePixels | null {
-  const cached = texturePixelCache.get(key);
-  if (cached) return cached;
+/** 纯计算生成指定配方的颜色与法线像素（主线程回退与 Worker 共用） */
+export function generateProceduralTexturePixels(
+  key: string,
+  maxSize?: number,
+  includeNormal = true,
+): CachedTexturePixels | null {
   const recipe = TEXTURE_RECIPES[key];
   if (!recipe) return null;
-  const data = recipe();
-  const entry: CachedTexturePixels = {
+  const data = recipe(maxSize);
+  return {
     size: data.size,
     color: data.color,
-    normal: data.height ? heightToNormal(data.height, data.size, NORMAL_STRENGTH) : null,
+    normal:
+      includeNormal && data.height
+        ? heightToNormal(data.height, data.size, NORMAL_STRENGTH)
+        : null,
   };
-  texturePixelCache.set(key, entry);
+}
+
+/** 模块级原始像素缓存：按 `key@maxSize` 缓存，各 WebGL 上下文分别上传为独立 GPU 贴图 */
+const texturePixelCache = new Map<string, CachedTexturePixels>();
+
+function cacheId(key: string, maxSize = 512): string {
+  return `${key}@${maxSize}`;
+}
+
+/** 仅查缓存（不阻塞主线程计算）；如果高分辨率版本已在缓存中也直接复用 */
+export function getCachedProceduralTexturePixels(
+  key: string,
+  maxSize = 512,
+  needNormal = false,
+): CachedTexturePixels | null {
+  const exact = texturePixelCache.get(cacheId(key, maxSize));
+  if (exact && (!needNormal || exact.normal !== null)) return exact;
+  if (maxSize < 512) {
+    const hi = texturePixelCache.get(cacheId(key, 512));
+    if (hi && (!needNormal || hi.normal !== null)) return hi;
+  }
+  return null;
+}
+
+/** 同步获取（未命中缓存时现场计算，供 Worker 不可用回退或导出脚本使用） */
+export function getProceduralTexturePixels(
+  key: string,
+  maxSize = 512,
+  includeNormal = true,
+): CachedTexturePixels | null {
+  const cached = getCachedProceduralTexturePixels(key, maxSize, includeNormal);
+  if (cached) return cached;
+  const entry = generateProceduralTexturePixels(key, maxSize, includeNormal);
+  if (!entry) return null;
+  texturePixelCache.set(cacheId(key, maxSize), entry);
   return entry;
+}
+
+// ---------- Web Worker 异步生成管理 ----------
+
+interface WorkerResponse {
+  id: number;
+  key: string;
+  size: number;
+  colorBuffer?: ArrayBuffer;
+  normalBuffer?: ArrayBuffer | null;
+  error?: string;
+}
+
+interface PendingJob {
+  key: string;
+  maxSize: number;
+  includeNormal: boolean;
+  resolve: (value: CachedTexturePixels | null) => void;
+}
+
+let sharedWorker: Worker | null = null;
+let workerFailed = false;
+let nextJobId = 1;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingJobs = new Map<number, PendingJob>();
+const inflightByCacheKey = new Map<string, Promise<CachedTexturePixels | null>>();
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function scheduleWorkerIdleTerminate(): void {
+  clearIdleTimer();
+  if (pendingJobs.size > 0 || !sharedWorker) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (pendingJobs.size === 0 && sharedWorker) {
+      sharedWorker.terminate();
+      sharedWorker = null;
+    }
+  }, 10_000);
+}
+
+function failAllPendingToSync(): void {
+  workerFailed = true;
+  if (sharedWorker) {
+    sharedWorker.terminate();
+    sharedWorker = null;
+  }
+  const jobs = [...pendingJobs.values()];
+  pendingJobs.clear();
+  for (const job of jobs) {
+    job.resolve(getProceduralTexturePixels(job.key, job.maxSize, job.includeNormal));
+  }
+}
+
+function ensureWorker(): Worker | null {
+  if (workerFailed || typeof Worker === 'undefined') return null;
+  if (sharedWorker) return sharedWorker;
+  try {
+    const worker = new Worker(new URL('./textureWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const msg = event.data;
+      const job = pendingJobs.get(msg.id);
+      if (!job) return;
+      pendingJobs.delete(msg.id);
+      if (msg.error || !msg.colorBuffer) {
+        job.resolve(getProceduralTexturePixels(job.key, job.maxSize, job.includeNormal));
+      } else {
+        const entry: CachedTexturePixels = {
+          size: msg.size,
+          color: new Uint8ClampedArray(msg.colorBuffer),
+          normal: msg.normalBuffer ? new Uint8ClampedArray(msg.normalBuffer) : null,
+        };
+        texturePixelCache.set(cacheId(job.key, job.maxSize), entry);
+        job.resolve(entry);
+      }
+      scheduleWorkerIdleTerminate();
+    };
+    worker.onerror = () => {
+      failAllPendingToSync();
+    };
+    sharedWorker = worker;
+    return worker;
+  } catch {
+    workerFailed = true;
+    return null;
+  }
+}
+
+/**
+ * 异步请求程序化贴图像素：
+ * 优先在 Web Worker 中计算并 Transferable 传回，主线程零卡顿；
+ * Worker 不可用或出错时无缝回退同步计算。
+ */
+export function requestProceduralTexturePixels(
+  key: string,
+  maxSize = 512,
+  includeNormal = true,
+): Promise<CachedTexturePixels | null> {
+  if (!TEXTURE_RECIPES[key]) return Promise.resolve(null);
+  const cached = getCachedProceduralTexturePixels(key, maxSize, includeNormal);
+  if (cached) return Promise.resolve(cached);
+
+  const reqKey = `${cacheId(key, maxSize)}:${includeNormal ? 'n' : 'c'}`;
+  const existing = inflightByCacheKey.get(reqKey);
+  if (existing) return existing;
+
+  const worker = ensureWorker();
+  if (!worker) {
+    return Promise.resolve(getProceduralTexturePixels(key, maxSize, includeNormal));
+  }
+
+  clearIdleTimer();
+  const id = nextJobId++;
+  const promise = new Promise<CachedTexturePixels | null>((resolve) => {
+    pendingJobs.set(id, { key, maxSize, includeNormal, resolve });
+    try {
+      worker.postMessage({ id, key, maxSize, includeNormal });
+    } catch {
+      pendingJobs.delete(id);
+      failAllPendingToSync();
+      resolve(getProceduralTexturePixels(key, maxSize, includeNormal));
+    }
+  }).finally(() => {
+    inflightByCacheKey.delete(reqKey);
+  });
+
+  inflightByCacheKey.set(reqKey, promise);
+  return promise;
 }

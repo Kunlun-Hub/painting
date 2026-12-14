@@ -78,11 +78,10 @@
   padding: 0 14px;
   border: 1px solid var(--g-line);
   border-radius: 8px;
-  background: rgba(7, 10, 15, 0.6);
+  background: rgba(8, 11, 17, 0.86);
   color: var(--g-ink);
   font-size: 12.5px;
   letter-spacing: 0.04em;
-  backdrop-filter: blur(10px);
   transition: border-color 0.18s, background 0.18s, color 0.18s;
 }
 
@@ -129,6 +128,59 @@
   gap: 9px;
 }
 
+.game-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--g-line);
+  border-radius: 9px;
+  background: rgba(8, 11, 17, 0.86);
+}
+
+.game-seg button {
+  height: 26px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--g-muted);
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
+  transition: background 0.18s, color 0.18s, box-shadow 0.18s;
+}
+
+.game-seg button:hover {
+  color: var(--g-ink);
+}
+
+.game-seg button.on {
+  background: var(--g-accent-soft);
+  color: var(--g-accent);
+  box-shadow: inset 0 0 0 1px var(--g-accent-line);
+}
+
+.game-quality-label {
+  padding: 0 4px 0 7px;
+  color: var(--g-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+}
+
+.game-quality-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--g-line);
+}
+
+.game-quality .game-fps-btn {
+  padding: 0 7px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
 .game-code {
   display: inline-flex;
   align-items: center;
@@ -137,12 +189,11 @@
   padding: 0 12px;
   border: 1px solid var(--g-accent-line);
   border-radius: 8px;
-  background: var(--g-accent-soft);
+  background: rgba(16, 18, 28, 0.88);
   color: var(--g-accent);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   letter-spacing: 0.12em;
-  backdrop-filter: blur(10px);
   transition: background 0.18s, border-color 0.18s;
 }
 
@@ -159,12 +210,11 @@
   padding: 0 12px;
   border: 1px solid var(--g-line);
   border-radius: 8px;
-  background: rgba(7, 10, 15, 0.6);
+  background: rgba(8, 11, 17, 0.86);
   color: var(--g-muted);
   font-size: 11px;
   letter-spacing: 0.04em;
   white-space: nowrap;
-  backdrop-filter: blur(10px);
 }
 
 .game-net-dot {
@@ -219,10 +269,9 @@
   padding: 10px 22px 9px;
   border: 1px solid var(--g-line);
   border-radius: 11px;
-  background: var(--g-panel);
+  background: rgba(9, 12, 18, 0.88);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
   transform: translateX(-50%);
-  backdrop-filter: blur(12px);
   pointer-events: none;
 }
 
@@ -266,10 +315,9 @@
   padding: 12px 12px 10px;
   border: 1px solid var(--g-line);
   border-radius: 11px;
-  background: var(--g-panel);
+  background: rgba(9, 12, 18, 0.88);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.38);
   transform: translateY(-50%);
-  backdrop-filter: blur(12px);
   pointer-events: none;
 }
 
@@ -338,10 +386,9 @@
   padding: 10px 14px 11px;
   border: 1px solid var(--g-line);
   border-radius: 12px;
-  background: var(--g-panel);
+  background: rgba(9, 12, 18, 0.88);
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
   transform: translateX(-50%);
-  backdrop-filter: blur(12px);
   pointer-events: none;
 }
 
@@ -437,7 +484,7 @@
   padding: 9px 16px;
   border: 1px solid var(--g-accent-line);
   border-radius: 9px;
-  background: rgba(8, 11, 17, 0.92);
+  background: rgba(8, 11, 17, 0.94);
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
   color: #f2f6fc;
   font-size: 12.5px;
@@ -445,7 +492,6 @@
   white-space: nowrap;
   transform: translateX(-50%);
   pointer-events: none;
-  backdrop-filter: blur(10px);
 }
 
 .game-fade-enter-active,
@@ -566,7 +612,26 @@
     0 0 70px -30px var(--g-accent);
   text-align: center;
   animation: game-rise 0.3s ease;
-  backdrop-filter: blur(14px);
+}
+
+/* 仅在高画质档位启用常驻 HUD 毛玻璃，避免低/中档在 WebGL 上逐帧模糊合成 */
+.game-view[data-quality='high'] .game-back,
+.game-view[data-quality='high'] .game-seg,
+.game-view[data-quality='high'] .game-net {
+  background: rgba(7, 10, 15, 0.62);
+  backdrop-filter: blur(10px);
+}
+
+.game-view[data-quality='high'] .game-code {
+  background: var(--g-accent-soft);
+  backdrop-filter: blur(10px);
+}
+
+.game-view[data-quality='high'] .game-timer,
+.game-view[data-quality='high'] .game-board,
+.game-view[data-quality='high'] .game-inventory {
+  background: var(--g-panel);
+  backdrop-filter: blur(10px);
 }
 
 .game-card::before {

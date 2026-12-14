@@ -1,13 +1,18 @@
 /**
  * 展厅地面上的两个玩法光圈：紫色「涂鸦大战」、黄色「站到最后」。
- * 地面辉光 + 发光环 + 旋转的刻度圈 + 向上渐隐的光幕 + 悬浮门牌，靠近后按 E 打开房间面板。
+ * 地面辉光 + 发光环 + 合批后的旋转刻度圈 + 悬浮门牌，靠近后按 E 打开房间面板。
+ *
+ * 优化：
+ * - 每个光圈的 16 个刻度盒用 mergeMeshes 合批为 1 个 Mesh（两个光圈总计 40 DC → 10 DC）；
+ * - 光圈圆环与刻度根据画质档位降低细分；门牌材质使用 Unlit。
  */
 import * as pc from 'playcanvas';
 import type { HallBlueprint } from '../types';
-import { quadMesh, shapeMesh } from '../kit/meshgen';
+import { mergeMeshes, quadMesh, shapeMesh, transformRawMesh, type RawMesh } from '../kit/meshgen';
 import { meshEntity, meshFromRaw } from '../engine/geometry';
 import { createLabelTexture } from './labels';
 import { hexColor, type MaterialLibrary } from './materials';
+import { HALL_QUALITY_PROFILES, type MeshDetail } from './quality';
 
 export type HallRingKind = 'graffiti' | 'lts';
 
@@ -57,7 +62,6 @@ export function hallRingSpots(blueprint: HallBlueprint): HallRingSpot[] {
       { kind: 'lts', x: 3.8, z: -6.2 },
     ];
   }
-  // 公共展厅放在入口地毯两侧，进门就能看到，也不会被立柱挡住
   return [
     { kind: 'graffiti', x: -4.6, z: 14 },
     { kind: 'lts', x: 4.6, z: 14 },
@@ -115,19 +119,38 @@ function createGlowTexture(device: pc.GraphicsDevice, color: string, name: strin
 function additiveMaterial(name: string, texture: pc.Texture, intensity: number): pc.StandardMaterial {
   const material = new pc.StandardMaterial();
   material.name = name;
+  material.useLighting = false;
+  material.useSkybox = false;
   material.diffuse = new pc.Color(0, 0, 0);
   material.emissive = new pc.Color(1, 1, 1);
   material.emissiveMap = texture;
   material.emissiveIntensity = intensity;
   material.opacityMap = texture;
   material.opacityMapChannel = 'a';
-  material.useMetalness = false;
-  material.gloss = 0;
   material.blendType = pc.BLEND_ADDITIVE;
   material.depthWrite = false;
   material.cull = pc.CULLFACE_NONE;
   material.update();
   return material;
+}
+
+/** 将 16 个旋转刻度盒合批成单个 RawMesh（16 DC → 1 DC） */
+function buildMergedTicksMesh(): RawMesh {
+  const tickCount = 16;
+  const radius = RING_RADIUS - 0.32;
+  const parts: RawMesh[] = [];
+  for (let i = 0; i < tickCount; i++) {
+    const angle = (i / tickCount) * Math.PI * 2;
+    const length = i % 4 === 0 ? 0.34 : 0.18;
+    const raw = shapeMesh('box', [length, 0.035, 0.06], 1);
+    transformRawMesh(
+      raw,
+      [Math.cos(angle) * radius, 0, Math.sin(angle) * radius],
+      [0, (-angle * 180) / Math.PI, 0],
+    );
+    parts.push(raw);
+  }
+  return mergeMeshes(parts);
 }
 
 export function createGameRings(
@@ -137,6 +160,15 @@ export function createGameRings(
 ): RingRig[] {
   const device = app.graphicsDevice;
   const rigs: RingRig[] = [];
+  const detail: MeshDetail = HALL_QUALITY_PROFILES[lib.getQuality()].meshDetail;
+  const sharedTicksMesh = meshFromRaw(device, buildMergedTicksMesh());
+  sharedTicksMesh.incRefCount();
+  lib.own({
+    destroy(): void {
+      sharedTicksMesh.decRefCount();
+      sharedTicksMesh.destroy();
+    },
+  });
 
   for (const spot of hallRingSpots(blueprint)) {
     const theme = THEME[spot.kind];
@@ -157,15 +189,16 @@ export function createGameRings(
     glowQuad.setLocalPosition(0, 0.045, 0);
     root.addChild(glowQuad);
 
-    // 主环：亮度超过 1，后期泛光会把它晕开
+    // 主环
     const ringMaterial = lib.solid(theme.base, {
       emissive: theme.glow,
       emissiveIntensity: 2.4,
       gloss: 0.5,
+      unlit: true,
     });
     const ring = meshEntity(
       'ring-torus',
-      meshFromRaw(device, shapeMesh('torus', [RING_RADIUS * 2, 0.12, RING_RADIUS * 2], 1)),
+      meshFromRaw(device, shapeMesh('torus', [RING_RADIUS * 2, 0.12, RING_RADIUS * 2], 1, detail)),
       ringMaterial,
       { castShadows: false, receiveShadows: false },
     );
@@ -177,35 +210,27 @@ export function createGameRings(
       emissive: theme.glow,
       emissiveIntensity: 1.1,
       gloss: 0.4,
+      unlit: true,
     });
     const outer = meshEntity(
       'ring-outer',
-      meshFromRaw(device, shapeMesh('torus', [RING_RADIUS * 2 + 0.7, 0.04, RING_RADIUS * 2 + 0.7], 1)),
+      meshFromRaw(
+        device,
+        shapeMesh('torus', [RING_RADIUS * 2 + 0.7, 0.04, RING_RADIUS * 2 + 0.7], 1, detail),
+      ),
       thinMaterial,
       { castShadows: false, receiveShadows: false },
     );
     outer.setLocalPosition(0, 0.035, 0);
     root.addChild(outer);
 
-    // 旋转的刻度圈
-    const ticks = new pc.Entity('ring-ticks');
+    // 旋转的刻度圈（合批为 1 个 Draw Call）
+    const ticks = meshEntity('ring-ticks', sharedTicksMesh, thinMaterial, {
+      castShadows: false,
+      receiveShadows: false,
+    });
     ticks.setLocalPosition(0, 0.05, 0);
     root.addChild(ticks);
-    const tickCount = 16;
-    for (let i = 0; i < tickCount; i++) {
-      const angle = (i / tickCount) * Math.PI * 2;
-      const length = i % 4 === 0 ? 0.34 : 0.18;
-      const tick = meshEntity(
-        'ring-tick',
-        meshFromRaw(device, shapeMesh('box', [length, 0.035, 0.06], 1)),
-        thinMaterial,
-        { castShadows: false, receiveShadows: false },
-      );
-      const radius = RING_RADIUS - 0.32;
-      tick.setLocalPosition(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-      tick.setLocalEulerAngles(0, (-angle * 180) / Math.PI, 0);
-      ticks.addChild(tick);
-    }
 
     const light = new pc.Entity('ring-light');
     light.addComponent('light', {
@@ -231,14 +256,14 @@ export function createGameRings(
         borderWidth: 4,
         radius: 14,
         padding: 20,
+        anisotropy: lib.getAnisotropy(),
       },
       `ring-label-${spot.kind}`,
     );
     lib.own(labelTexture);
     const labelMaterial = lib.textured(labelTexture, {
-      emissiveMap: true,
-      emissiveIntensity: 0.85,
-      gloss: 0.1,
+      unlit: true,
+      emissiveIntensity: 0.95,
     });
     const label = meshEntity(
       'ring-label',

@@ -160,4 +160,8 @@ export interface HallArtwork {
   /** 作品状态（个人展厅会带草稿角标） */
   status?: 'draft' | 'published' | 'removed';
   likeCount?: number;
+  /** 更新时间或版本号，用于画作贴图 LRU 缓存键失效 */
+  updatedAt?: number | string;
+  /** 可选自定义图片 URL */
+  imageUrl?: string;
 }
